@@ -101,7 +101,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     root = ROOT / "datasets/business"
-    tokenizer = BPETokenizer.load(ROOT / "tokenizers/cosmopedia-16k.json")
+    tokenizer = BPETokenizer.load(ROOT / "tokenizers/kuon1-bilingual-24k.json")
     train, val = [], []
     split = train
     index = 0

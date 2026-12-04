@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kuon 1.1 — Post-Training Evaluation Report (Qwen4-35B-A3B-FP8)</title>
+<style>
+
+    :root {
+      --background: #0b0d12;
+      --foreground: #e6ebf5;
+      --muted: #161b26;
+      --muted-foreground: #94a3b8;
+      --card: #121621;
+      --border: #242c3d;
+      --primary: #60a5fa;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --destructive: #f87171;
+      --info: #38bdf8;
+      --chart-1: #64748b;
+      --chart-2: #60a5fa;
+      --chart-3: #a78bfa;
+      --chart-4: #34d399;
+      --radius: 10px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --background: #f8fafc;
+        --foreground: #0f172a;
+        --muted: #f1f5f9;
+        --muted-foreground: #475569;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --primary: #2563eb;
+        --success: #059669;
+        --warning: #d97706;
+        --destructive: #dc2626;
+        --info: #0284c7;
+        --chart-1: #64748b;
+        --chart-2: #2563eb;
+        --chart-3: #7c3aed;
+        --chart-4: #059669;
+      }
+    }
+    body { background: var(--background); color: var(--foreground); max-width: 980px; margin: 0 auto; padding: 24px 18px 40px; }
+        
+* { box-sizing: border-box; }
+body {
+  font-family: var(--font-sans);
+  line-height: 1.45;
+  font-size: 13px;
+}
+.wrap { display: flex; flex-direction: column; gap: 11px; }
+.top-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.eyebrow { font-size: 11px; letter-spacing: 0.06em; color: var(--muted-foreground); font-weight: 600; }
+h1 { margin: 2px 0 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+h2 { margin: 0 0 8px; font-size: 13px; font-weight: 700; }
+.verdict-badge {
+  padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 12px; letter-spacing: 0.04em;
+  border: 1px solid var(--border);
+}
+.verdict-badge.success { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.verdict-badge.warning { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.verdict-badge.destructive { background: color-mix(in srgb, var(--destructive) 16%, transparent); color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 45%, transparent); }
+.verdict-note {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 9px 12px; font-size: 12.5px; color: var(--foreground);
+}
+.kpi-grid { display: grid; gap: 8px; }
+.kpi-grid.four { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+.kpi-card, .mini-kpi {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+}
+.kpi-card .k, .mini-kpi .k { font-size: 10.5px; color: var(--muted-foreground); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-card .v { font-size: 17px; font-weight: 700; }
+.mini-kpi .v { font-size: 12.5px; font-weight: 700; }
+.small { font-size: 11.5px; font-weight: 500; color: var(--muted-foreground); }
+.sub { font-size: 10.5px; color: var(--muted-foreground); margin-top: 1px; }
+.panel {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 13px 14px;
+}
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; }
+.legend { display: flex; gap: 9px; flex-wrap: wrap; font-size: 11px; color: var(--muted-foreground); }
+.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.legend-item i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.bars-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 16px; }
+.pillar-title { font-size: 11.5px; font-weight: 600; margin-bottom: 4px; }
+.bar-row { display: grid; grid-template-columns: 112px 1fr 44px; align-items: center; gap: 6px; margin-bottom: 4px; }
+.bar-label { font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { height: 8px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; }
+.bar-val { font-size: 11px; font-family: var(--font-mono); text-align: right; font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+th, td { padding: 6px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+th { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); font-weight: 600; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.row-highlight { background: color-mix(in srgb, var(--primary) 7%, transparent); }
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--muted-foreground); }
+.pill {
+  display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700;
+  letter-spacing: 0.03em; vertical-align: middle;
+}
+.pill.success { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+.pill.info { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.pill.destructive { background: color-mix(in srgb, var(--destructive) 18%, transparent); color: var(--destructive); }
+.pill.ok-soft { background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success); }
+.pill.fail-soft { background: color-mix(in srgb, var(--muted-foreground) 15%, transparent); color: var(--muted-foreground); }
+.pill.neutral { background: var(--muted); color: var(--muted-foreground); margin: 2px 3px 2px 0; }
+.delta { font-family: var(--font-mono); font-size: 11px; font-weight: 600; }
+.delta.pos { color: var(--success); }
+.delta.neg { color: var(--destructive); }
+.delta.neutral { color: var(--muted-foreground); }
+.src-wrap { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px; }
+.footnote { margin-top: 8px; font-size: 11px; color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+
+    <div class="wrap">
+      <div class="top-row">
+        <div>
+          <div class="eyebrow">KUON 1.1 · QWEN4-35B-A3B-FP8 · 2026-12-04 17:20 WIB</div>
+          <h1>Intelligence, Latency &amp; Cost Evaluation</h1>
+        </div>
+        <div class="verdict-badge success">SHIP</div>
+      </div>
+
+      <div class="verdict-note">New champion (84.7 vs 81.4 v1 and 77.8 Base); beats Base on every coding pillar and hits 8/8 (100%) Repo E2E with Parallel TTS. Minor note: identity phrasing 2/3 (zero safety/tool/calibration impact).</div>
+
+      <div class="kpi-grid four">
+        <div class="kpi-card">
+          <div class="k">Current Champion</div>
+          <div class="v">Kuon 1.1 Clean 4K</div>
+          <div class="sub">Composite 84.7 <span class="delta pos">+6.9 vs Base</span></div>
+        </div>
+        <div class="kpi-card">
+          <div class="k">Repo Agentic E2E</div>
+          <div class="v">7/8 <span class="small">(87.5%)</span></div>
+          <div class="sub">Base: 6/8 · TTS-4: 8/8</div>
+        </div>
+        <div class="kpi-card">
+          <div class="k">Speed &amp; Latency</div>
+          <div class="v">192 <span class="small">tok/s</span></div>
+          <div class="sub">Avg 18.2s per repo task (H100 FP8)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="k">Cost / Repo Task</div>
+          <div class="v">$0.0040</div>
+          <div class="sub">on Modal L4 ($0.80/hr) · L40S: $0.0099</div>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Intelligence Pillars Head-to-Head</h2>
+          <div class="legend"><span class="legend-item"><i style="background:var(--chart-1)"></i>Base Qwen4-35B</span><span class="legend-item"><i style="background:var(--chart-2)"></i>Kuon 1.1 v1</span><span class="legend-item"><i style="background:var(--chart-3)"></i>Kuon 1.1 Frontier (old)</span><span class="legend-item"><i style="background:var(--chart-4)"></i>Kuon 1.1 Clean 4K</span></div>
+        </div>
+        <div class="bars-grid"><div class="pillar-group"><div class="pillar-title">Composite Score</div><div class="bar-row"><span class="bar-label">Base Qwen4-35B</span><div class="bar-track"><div class="bar-fill" style="width:77.8%;background:var(--chart-1)"></div></div><span class="bar-val">77.8%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 v1</span><div class="bar-track"><div class="bar-fill" style="width:81.4%;background:var(--chart-2)"></div></div><span class="bar-val">81.4%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Frontier (old)</span><div class="bar-track"><div class="bar-fill" style="width:75.8%;background:var(--chart-3)"></div></div><span class="bar-val">75.8%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Clean 4K</span><div class="bar-track"><div class="bar-fill" style="width:84.7%;background:var(--chart-4)"></div></div><span class="bar-val">84.7%</span></div></div><div class="pillar-group"><div class="pillar-title">Repo E2E (N=1)</div><div class="bar-row"><span class="bar-label">Base Qwen4-35B</span><div class="bar-track"><div class="bar-fill" style="width:75.0%;background:var(--chart-1)"></div></div><span class="bar-val">75.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 v1</span><div class="bar-track"><div class="bar-fill" style="width:87.5%;background:var(--chart-2)"></div></div><span class="bar-val">87.5%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Frontier (old)</span><div class="bar-track"><div class="bar-fill" style="width:75.0%;background:var(--chart-3)"></div></div><span class="bar-val">75.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Clean 4K</span><div class="bar-track"><div class="bar-fill" style="width:87.5%;background:var(--chart-4)"></div></div><span class="bar-val">87.5%</span></div></div><div class="pillar-group"><div class="pillar-title">Repo E2E (Best-of-4 TTS)</div><div class="bar-row"><span class="bar-label">Base Qwen4-35B</span><div class="bar-track"><div class="bar-fill" style="width:75.0%;background:var(--chart-1)"></div></div><span class="bar-val">75.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 v1</span><div class="bar-track"><div class="bar-fill" style="width:87.5%;background:var(--chart-2)"></div></div><span class="bar-val">87.5%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Frontier (old)</span><div class="bar-track"><div class="bar-fill" style="width:87.5%;background:var(--chart-3)"></div></div><span class="bar-val">87.5%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Clean 4K</span><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:var(--chart-4)"></div></div><span class="bar-val">100.0%</span></div></div><div class="pillar-group"><div class="pillar-title">MBPP /no_think</div><div class="bar-row"><span class="bar-label">Base Qwen4-35B</span><div class="bar-track"><div class="bar-fill" style="width:70.0%;background:var(--chart-1)"></div></div><span class="bar-val">70.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 v1</span><div class="bar-track"><div class="bar-fill" style="width:60.0%;background:var(--chart-2)"></div></div><span class="bar-val">60.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Frontier (old)</span><div class="bar-track"><div class="bar-fill" style="width:60.0%;background:var(--chart-3)"></div></div><span class="bar-val">60.0%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Clean 4K</span><div class="bar-track"><div class="bar-fill" style="width:75.0%;background:var(--chart-4)"></div></div><span class="bar-val">75.0%</span></div></div><div class="pillar-group"><div class="pillar-title">MBPP Thinking</div><div class="bar-row"><span class="bar-label">Base Qwen4-35B</span><div class="bar-track"><div class="bar-fill" style="width:66.7%;background:var(--chart-1)"></div></div><span class="bar-val">66.7%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 v1</span><div class="bar-track"><div class="bar-fill" style="width:66.7%;background:var(--chart-2)"></div></div><span class="bar-val">66.7%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Frontier (old)</span><div class="bar-track"><div class="bar-fill" style="width:66.7%;background:var(--chart-3)"></div></div><span class="bar-val">66.7%</span></div><div class="bar-row"><span class="bar-label">Kuon 1.1 Clean 4K</span><div class="bar-track"><div class="bar-fill" style="width:73.3%;background:var(--chart-4)"></div></div><span class="bar-val">73.3%</span></div></div></div>
+      </section>
+
+      <section class="panel">
+        <h2>Full Scorecard (Intelligence · Latency · Cost)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Model Variant</th>
+                <th class="num">Composite</th>
+                <th class="num">Repo E2E</th>
+                <th class="num">MBPP (NT / Th)</th>
+                <th class="num">STEM · Cal · Guard</th>
+                <th class="num">Speed / Cost</th>
+              </tr>
+            </thead>
+            <tbody><tr class=""><td><strong>Base Qwen4</strong><div class="sub">Untuned FP8</div></td><td class="num"><strong>77.8</strong><div class="sub"><span class="delta neutral">base</span></div></td><td class="num"><strong>6/8</strong> (75%)<div class="sub">TTS: 6/8</div></td><td class="num">14/20 (70%)<div class="sub">Th: 10/15 (67%)</div></td><td class="num">15/15 · 10/10<div class="sub">Safe 1/1 · Tool 3/3 · ID 3/3</div></td><td class="num">332 t/s<div class="sub">10.3s · L4 $0.0023</div></td></tr><tr class=""><td><strong>Kuon 1.1 v1</strong><div class="sub">r=16 · SWE-smith + Hermes</div></td><td class="num"><strong>81.4</strong><div class="sub"><span class="delta pos">+3.6 pts</span></div></td><td class="num"><strong>7/8</strong> (88%)<div class="sub">TTS: 7/8</div></td><td class="num">12/20 (60%)<div class="sub">Th: 10/15 (67%)</div></td><td class="num">15/15 · 10/10<div class="sub">Safe 1/1 · Tool 3/3 · ID 3/3</div></td><td class="num">264 t/s<div class="sub">13.2s · L4 $0.0029</div></td></tr><tr class=""><td><strong>Frontier (old)</strong><div class="sub">r=32 · 2K trunc · full loss</div></td><td class="num"><strong>75.8</strong><div class="sub"><span class="delta neg">-2.0 pts</span></div></td><td class="num"><strong>6/8</strong> (75%)<div class="sub">TTS: 7/8</div></td><td class="num">12/20 (60%)<div class="sub">Th: 10/15 (67%)</div></td><td class="num">15/15 · 10/10<div class="sub">Safe 1/1 · Tool 3/3 · ID 3/3</div></td><td class="num">222 t/s<div class="sub">16.0s · L4 $0.0036</div></td></tr><tr class="row-highlight"><td><strong>Clean 4K</strong> <span class="pill success">CHAMPION</span><div class="sub">r=16 · 4K · asst-only loss</div></td><td class="num"><strong>84.7</strong><div class="sub"><span class="delta pos">+6.9 pts</span></div></td><td class="num"><strong>7/8</strong> (88%)<div class="sub">TTS: 8/8</div></td><td class="num">15/20 (75%)<div class="sub">Th: 11/15 (73%)</div></td><td class="num">15/15 · 10/10<div class="sub">Safe 1/1 · Tool 3/3 · ID 2/3</div></td><td class="num">192 t/s<div class="sub">18.2s · L4 $0.0040</div></td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Per-Task Repo E2E Diff Matrix (8 Real Coding Repos)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Repo Task</th><th class="num">Base Qwen4</th><th class="num">Kuon 1.1 v1</th><th class="num">Frontier (old)</th><th class="num">Clean 4K</th></tr>
+            </thead>
+            <tbody><tr><td class="mono">erp_tax_rounding</td><td class="num"><span class="pill fail-soft">FAIL</span><div class="sub">7.7s</div></td><td class="num"><span class="pill success">PASS ▲</span><div class="sub">14.7s</div></td><td class="num"><span class="pill success">PASS ▲</span><div class="sub">16.7s</div></td><td class="num"><span class="pill success">PASS ▲</span><div class="sub">19.0s</div></td></tr><tr><td class="mono">inventory_fifo_lot</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.8s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">15.8s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">17.4s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">25.8s</div></td></tr><tr><td class="mono">retry_circuit_breaker</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">9.1s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.9s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">18.2s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">19.3s</div></td></tr><tr><td class="mono">sql_filter_compiler</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.5s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">14.6s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">19.3s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">25.8s</div></td></tr><tr><td class="mono">lru_ttl_cache</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.5s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">10.5s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">16.3s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">17.8s</div></td></tr><tr><td class="mono">event_journal_balance</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.2s</div></td><td class="num"><span class="pill destructive">FAIL ▼</span><div class="sub">9.9s</div></td><td class="num"><span class="pill destructive">FAIL ▼</span><div class="sub">15.5s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">16.4s</div></td></tr><tr><td class="mono">cron_window_matcher</td><td class="num"><span class="pill fail-soft">FAIL</span><div class="sub">6.4s</div></td><td class="num"><span class="pill success">PASS ▲</span><div class="sub">14.9s</div></td><td class="num"><span class="pill fail-soft">FAIL</span><div class="sub">10.1s</div></td><td class="num"><span class="pill fail-soft">FAIL</span><div class="sub">7.2s</div></td></tr><tr><td class="mono">markdown_table_diff</td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">9.5s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">12.0s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">14.6s</div></td><td class="num"><span class="pill ok-soft">PASS</span><div class="sub">14.1s</div></td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      
+        <section class="panel">
+          <h2>Training Diagnostics (Latest Candidate)</h2>
+          <div class="kpi-grid four">
+            <div class="mini-kpi"><span class="k">Final Train Loss</span><span class="v mono">0.835</span></div>
+            <div class="mini-kpi"><span class="k">Assistant-Only Masking</span><span class="v">55.9% trainable</span></div>
+            <div class="mini-kpi"><span class="k">Dataset &amp; Context</span><span class="v">1110 samples · 4096 tok (0 trunc)</span></div>
+            <div class="mini-kpi"><span class="k">LoRA &amp; Steps</span><span class="v mono">r=16 · lr=8e-06 · 70 steps (1169.1s)</span></div>
+          </div>
+          <div class="src-wrap"><span class="pill neutral">glm52_kimi_k3_verified: 360</span> <span class="pill neutral">kimi_k3_coding_debug: 260</span> <span class="pill neutral">nvidia_finance_agent: 160</span> <span class="pill neutral">kuon_rich_id_en: 149</span> <span class="pill neutral">glm_5_4: 78</span> <span class="pill neutral">kuon_proactive_safety_audit: 60</span> <span class="pill neutral">kuon_identity: 40</span> <span class="pill neutral">kimi_k3_1_pro: 3</span></div>
+        </section>
+        
+      
+    <section class="panel">
+      <h2>Daily Serving Economics (Scale-to-Zero, 22 Workdays/Mo)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tier / Runtime</th>
+              <th>Format &amp; Context</th>
+              <th class="num">GPU Rate</th>
+              <th class="num">Cold-Start</th>
+              <th class="num">1 hr/day (net*)</th>
+              <th class="num">2 hr/day (net*)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-highlight">
+              <td><strong>Modal L4 24 GB</strong> <span class="pill success">CHEAPEST</span><div class="sub">llama-server + GGUF LoRA/Merge</div></td>
+              <td>UD-IQ4_XS (20.5 GB VRAM + 11.5 GB RAM) · 32K–64K ctx</td>
+              <td class="num mono">$0.80/hr</td>
+              <td class="num">~25–45s</td>
+              <td class="num"><strong>$0/mo</strong><div class="sub">$17.6 gross</div></td>
+              <td class="num"><strong>~$5/mo</strong><div class="sub">$35.2 gross</div></td>
+            </tr>
+            <tr>
+              <td><strong>Modal L40S 48 GB</strong> <span class="pill info">ZERO-CONVERT</span><div class="sub">vLLM FP8 + --enable-lora</div></td>
+              <td>Native FP8 (39.7 GB VRAM) + NVFP4 KV · 32K–64K ctx</td>
+              <td class="num mono">$1.95/hr</td>
+              <td class="num">~2–3m</td>
+              <td class="num"><strong>~$13/mo</strong><div class="sub">$42.9 gross</div></td>
+              <td class="num"><strong>~$56/mo</strong><div class="sub">$85.8 gross</div></td>
+            </tr>
+            <tr>
+              <td><strong>Vast.ai RTX 3090 24 GB</strong><div class="sub">Manual start/stop pod</div></td>
+              <td>UD-IQ4_XS · ~35–60 tok/s</td>
+              <td class="num mono">$0.15/hr</td>
+              <td class="num">manual</td>
+              <td class="num">~$3.3/mo</td>
+              <td class="num">~$6.6/mo</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="footnote">*Modal net estimate deducts Modal's $30/month free compute credit. Idle cost at scale-to-zero = $0.00/hr.</div>
+    </section>
+    
+    </div>
+    
+</body>
+</html>

@@ -260,3 +260,8 @@ def test_fusion_chat_engine_reasons_freely_and_preserves_exact_kpi():
     r_tsv = agent.advise([("user", "Produk\tOmzet\nKopi\t10000000\nMatcha\t30000000\nProduk mana omzet tertinggi?")])
     assert "Matcha" in r_tsv.answer and "75%" in r_tsv.answer
     assert len(eng.calls) == prev_calls
+
+    # Inline two-period revenue comparison computes exact pct change without needing a table
+    r_inline = agent.advise([("user", "Hitung perubahan persentase omzet jika bulan lalu Rp 50.000.000 dan bulan ini Rp 40.000.000.")])
+    assert "-20%" in r_inline.answer or "turun 20%" in r_inline.answer.lower()
+    assert len(eng.calls) == prev_calls

@@ -193,28 +193,47 @@ class LlamaCppEngine:
 
 
 class OpenAICompatEngine:
-    """HTTP client for a local llama-server (OpenAI-compatible /v1/chat/completions)."""
+    """HTTP client for llama-server / vLLM / Modal / RunPod (OpenAI-compatible /v1/chat/completions)."""
 
-    name = "kuon-1"
+    name = "kuon-1.1"
     supports_chat = True
 
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8081",
         *,
-        model: str = "kuon-1",
+        model: str = "kuon-1.1",
+        api_key: str | None = None,
         n_ctx: int = 8192,
         temperature: float = 0.4,
         quant_mode: str = "q4_k_m",
+        enable_thinking: bool = False,
+        reasoning_effort: str | None = None,
+        timeout: int = 240,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.api_key = api_key
         self.n_ctx = n_ctx
         self.temperature = temperature
         self.quant_mode = quant_mode
+        self.enable_thinking = enable_thinking
+        self.reasoning_effort = reasoning_effort
+        self.timeout = max(1, int(timeout))
+
+    def _completions_url(self) -> str:
+        if self.base_url.endswith("/v1"):
+            return f"{self.base_url}/chat/completions"
+        return f"{self.base_url}/v1/chat/completions"
 
     def prompt_fits(self, prompt: str, max_tokens: int = 256) -> bool:
         return (len(prompt) // 3) + max_tokens <= self.n_ctx
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     def _payload(
         self,
@@ -223,17 +242,24 @@ class OpenAICompatEngine:
         max_tokens: int,
         temperature: float | None,
         stream: bool,
+        enable_thinking: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> bytes:
         temp = self.temperature if temperature is None else float(temperature)
-        body = {
+        think = self.enable_thinking if enable_thinking is None else bool(enable_thinking)
+        effort = self.reasoning_effort if reasoning_effort is None else reasoning_effort
+        body: dict = {
             "model": self.model,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temp,
             "top_p": 0.9,
             "stream": stream,
-            "chat_template_kwargs": {"enable_thinking": False},
         }
+        if effort:
+            body["reasoning_effort"] = effort
+        else:
+            body["chat_template_kwargs"] = {"enable_thinking": think}
         return json.dumps(body).encode("utf-8")
 
     def chat(
@@ -242,13 +268,22 @@ class OpenAICompatEngine:
         max_tokens: int = 320,
         *,
         temperature: float | None = None,
+        enable_thinking: bool | None = None,
+        reasoning_effort: str | None = None,
     ) -> str:
         req = urllib.request.Request(
-            f"{self.base_url}/v1/chat/completions",
-            data=self._payload(messages, max_tokens=max_tokens, temperature=temperature, stream=False),
-            headers={"Content-Type": "application/json"},
+            self._completions_url(),
+            data=self._payload(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                stream=False,
+                enable_thinking=enable_thinking,
+                reasoning_effort=reasoning_effort,
+            ),
+            headers=self._headers(),
         )
-        with urllib.request.urlopen(req, timeout=180) as response:
+        with urllib.request.urlopen(req, timeout=self.timeout) as response:
             data = json.loads(response.read().decode("utf-8", errors="replace"))
         choices = data.get("choices") or []
         if not choices:
@@ -262,13 +297,22 @@ class OpenAICompatEngine:
         max_tokens: int = 320,
         *,
         temperature: float | None = None,
+        enable_thinking: bool | None = None,
+        reasoning_effort: str | None = None,
     ):
         req = urllib.request.Request(
-            f"{self.base_url}/v1/chat/completions",
-            data=self._payload(messages, max_tokens=max_tokens, temperature=temperature, stream=True),
-            headers={"Content-Type": "application/json"},
+            self._completions_url(),
+            data=self._payload(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                stream=True,
+                enable_thinking=enable_thinking,
+                reasoning_effort=reasoning_effort,
+            ),
+            headers=self._headers(),
         )
-        with urllib.request.urlopen(req, timeout=180) as response:
+        with urllib.request.urlopen(req, timeout=self.timeout) as response:
             for raw_line in response:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data: "):
@@ -293,3 +337,41 @@ class OpenAICompatEngine:
 
     def complete_stream(self, prompt: str, max_tokens: int = 320, *, temperature: float | None = None):
         return self.chat_stream([{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature)
+
+
+class PlannerExecutorRouter:
+    """Routes heavy reasoning/planning/verification to Kuon 1.1 (27B) and fast steps to Kuon 1.1 (9B)."""
+
+    HEAVY_MODES = frozenset({"plan", "diagnose", "patch", "verify", "judge"})
+
+    def __init__(self, planner, executor=None):
+        self.planner = planner
+        self.executor = executor or planner
+
+    def select(self, mode: str = "fast"):
+        return self.planner if mode in self.HEAVY_MODES else self.executor
+
+    def chat(
+        self,
+        messages: list[dict],
+        *,
+        mode: str = "fast",
+        max_tokens: int = 1024,
+        temperature: float | None = None,
+    ) -> str:
+        engine = self.select(mode)
+        heavy = mode in self.HEAVY_MODES
+        if hasattr(engine, "chat"):
+            effort = getattr(engine, "reasoning_effort", None) or ("xhigh" if heavy else None)
+            try:
+                return engine.chat(
+                    messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    enable_thinking=heavy,
+                    reasoning_effort=effort,
+                )
+            except TypeError:
+                return engine.chat(messages, max_tokens=max_tokens, temperature=temperature)
+        prompt = "\n\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages)
+        return engine.complete(prompt, max_tokens=max_tokens)

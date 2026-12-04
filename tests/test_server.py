@@ -267,7 +267,7 @@ def test_identity_routing_indonesian_fallback_rag_and_distill_guards():
     from kuon_agent.agent import AgentConfig, KuonAgent, is_smalltalk
     from kuon_agent.llm import MockEngine
     from kuon_agent.rag import chunk_text
-    from scripts.distill_gemma4 import build_identity_sft_rows, convert_evidence_obj, is_clean_text
+    from scripts.distill_filters import build_identity_sft_rows, convert_evidence_obj, is_clean_text
 
     # Base-model / creator questions route directly to Kuon (no Wikipedia search)
     assert is_smalltalk("kamu dasarnya model apa?")

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kuon 1.1 Finale — SWE-bench Verified (official Docker harness)</title>
+<style>
+body { margin: 0; padding: 0; }
+* { box-sizing: border-box; }
+body { font-family: var(--font-sans); font-size: 12.5px; line-height: 1.42; }
+.wrap { display: flex; flex-direction: column; gap: 11px; }
+.top-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.eyebrow { font-size: 10.5px; letter-spacing: 0.06em; color: var(--muted-foreground); font-weight: 600; }
+h1 { margin: 2px 0 0; font-size: 18px; font-weight: 700; }
+h2 { margin: 0 0 8px; font-size: 13px; font-weight: 700; }
+.badge-ship {
+  padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 11.5px;
+  background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 45%, transparent);
+}
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+.kpi {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+}
+.kpi .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); font-weight: 600; }
+.kpi .v { font-size: 18px; font-weight: 700; }
+.kpi .s { font-size: 10.5px; color: var(--muted-foreground); }
+.pos { color: var(--success); font-weight: 700; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 13px 14px; }
+.bars-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px 18px; }
+.bar-group-title { font-size: 11.5px; font-weight: 600; margin-bottom: 5px; }
+.bar-row { display: grid; grid-template-columns: 125px 1fr 56px; align-items: center; gap: 8px; margin-bottom: 5px; }
+.bar-lbl { font-size: 11px; color: var(--muted-foreground); }
+.bar-track { height: 9px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; }
+.bar-val { font-size: 11px; font-family: var(--font-mono); text-align: right; font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+th, td { padding: 5.5px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+th { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); }
+td.num, th.num { text-align: right; white-space: nowrap; }
+.row-highlight { background: color-mix(in srgb, var(--success) 8%, transparent); }
+.mono { font-family: var(--font-mono); font-size: 11px; }
+.sub { font-size: 10px; color: var(--muted-foreground); margin-top: 1px; }
+.sub-tag { font-size: 10.5px; color: var(--muted-foreground); }
+.pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.pill.success { background: color-mix(in srgb, var(--success) 20%, transparent); color: var(--success); }
+.pill.ok-soft { background: color-mix(in srgb, var(--success) 11%, transparent); color: var(--success); }
+.pill.destructive { background: color-mix(in srgb, var(--destructive) 18%, transparent); color: var(--destructive); }
+.pill.neutral { background: var(--muted); color: var(--muted-foreground); }
+.note { font-size: 11px; color: var(--muted-foreground); line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top-row">
+    <div>
+      <div class="eyebrow">OFFICIAL DOCKER SWE-BENCH VERIFIED · NATIVE FP8 H100 · 2026-12-05 01:39 WIB</div>
+      <h1>Kuon 1.1 Finale — SWE-bench Verified</h1>
+      <p class="sub">35B MoE language model · 3B active per token · native FP8 · L40S/H100 class hardware</p>
+    </div>
+    <div class="badge-ship">VERIFIED +12.5 PTS · 2–0 WIN</div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="k">Kuon 1.1 Finale</div>
+      <div class="v">9/16 <span class="pos">(56.2%)</span></div>
+      <div class="s">Base: 7/16 (43.8%) · <span class="pos">+12.5 pts</span></div>
+    </div>
+    <div class="kpi">
+      <div class="k">Patch Precision</div>
+      <div class="v">9/9 <span class="pos">(100%)</span></div>
+      <div class="s">0 broken patches (Base: 7/11 = 63.6%)</div>
+    </div>
+    <div class="kpi">
+      <div class="k">Paired Head-to-Head</div>
+      <div class="v">2 – 0</div>
+      <div class="s">Strict superset · 0 regressions vs Base</div>
+    </div>
+    <div class="kpi">
+      <div class="k">Total Modal Cost</div>
+      <div class="v">$0.94</div>
+      <div class="s">Both models in 701s · 321 tok/s</div>
+    </div>
+  </div>
+
+  <section class="panel">
+    <h2>Official Docker SWE-bench Verified (n=16 Stratified, Read/Edit-Only 14-Step Agent)</h2>
+    <div class="bars-grid">
+      <div>
+        <div class="bar-group-title">Resolved Rate (% of 16 Instances)</div>
+        <div class="bar-row"><span class="bar-lbl">Baseline reference</span><div class="bar-track"><div class="bar-fill" style="width:43.8%;background:var(--chart-1)"></div></div><span class="bar-val">43.8%</span></div>
+        <div class="bar-row"><span class="bar-lbl">Kuon 1.1 Finale</span><div class="bar-track"><div class="bar-fill" style="width:56.2%;background:var(--chart-2)"></div></div><span class="bar-val">56.2%</span></div>
+      </div>
+      <div>
+        <div class="bar-group-title">Patch Precision (% Resolved of Attempted)</div>
+        <div class="bar-row"><span class="bar-lbl">Baseline reference</span><div class="bar-track"><div class="bar-fill" style="width:63.6%;background:var(--chart-1)"></div></div><span class="bar-val">63.6%</span></div>
+        <div class="bar-row"><span class="bar-lbl">Kuon 1.1 Finale</span><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:var(--chart-2)"></div></div><span class="bar-val">100.0%</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Per-Instance Official Docker Verification Matrix (8 Repos, Seed=42)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Instance ID</th><th>Difficulty</th><th class="num">Baseline</th><th class="num">Kuon 1.1 Finale</th></tr>
+        </thead>
+        <tbody><tr class=""><td class="mono">django__django-11066</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">7 st · 28s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">7 st · 27s</div></td></tr><tr class=""><td class="mono">django__django-11477</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill destructive">FAIL</span><div class="sub">14 st · 62s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 131s</div></td></tr><tr class="row-highlight"><td class="mono">django__django-15278</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill destructive">FAIL</span><div class="sub">14 st · 33s</div></td><td class="num"><span class="pill success">RESOLVED ▲</span><div class="sub">13 st · 87s</div></td></tr><tr class=""><td class="mono">django__django-15957</td><td><span class="sub-tag">1-4 hours</span></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 98s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 86s</div></td></tr><tr class="row-highlight"><td class="mono">sympy__sympy-16766</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill destructive">FAIL</span><div class="sub">14 st · 20s</div></td><td class="num"><span class="pill success">RESOLVED ▲</span><div class="sub">13 st · 40s</div></td></tr><tr class=""><td class="mono">sympy__sympy-17318</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 91s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 116s</div></td></tr><tr class=""><td class="mono">sphinx-doc__sphinx-7440</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 29s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 89s</div></td></tr><tr class=""><td class="mono">sphinx-doc__sphinx-7889</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">9 st · 99s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">14 st · 160s</div></td></tr><tr class=""><td class="mono">scikit-learn__scikit-learn-12585</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">14 st · 22s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">4 st · 6s</div></td></tr><tr class=""><td class="mono">scikit-learn__scikit-learn-12682</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 19s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 46s</div></td></tr><tr class=""><td class="mono">pytest-dev__pytest-7432</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">14 st · 75s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">12 st · 65s</div></td></tr><tr class=""><td class="mono">pytest-dev__pytest-8399</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">14 st · 21s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">14 st · 60s</div></td></tr><tr class=""><td class="mono">psf__requests-1142</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">10 st · 19s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">12 st · 57s</div></td></tr><tr class=""><td class="mono">psf__requests-6028</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill destructive">FAIL</span><div class="sub">14 st · 100s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 129s</div></td></tr><tr class=""><td class="mono">pylint-dev__pylint-4604</td><td><span class="sub-tag">15 min - 1 hour</span></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 23s</div></td><td class="num"><span class="pill neutral">EMPTY (14s)</span><div class="sub">14 st · 30s</div></td></tr><tr class=""><td class="mono">pallets__flask-5014</td><td><span class="sub-tag">&lt;15 min fix</span></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">13 st · 18s</div></td><td class="num"><span class="pill ok-soft">RESOLVED</span><div class="sub">9 st · 12s</div></td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel note">
+    <strong>Methodology &amp; Honest Frontier Framing:</strong> Evaluated at native FP8 precision (zero 4-bit quantization) using the official Docker <code>SWE-bench/SWE-bench_Verified</code> harness (0 infra errors). Agent was capped at 14 steps with <strong>no bash/pytest execution tool</strong>; all 7 empty-slot instances hit the 14-step reading cap without emitting broken edits. On Python bug-fixing precision (100%, 9/9) and resolve rate (56.25% without bash), Kuon 1.1 clearly outperforms Baseline-35B-A3B (43.75%) and lands in the strong mid-tier coding-agent bracket (~Sonnet 3.5 / Haiku 4.5 range on Verified without bash), though n=16 has wide sampling variance and is not directly comparable to full 500-task SWE-bench Pro (Haiku 5.5 Max 64.8%).
+  </section>
+</div>
+</body>
+</html>

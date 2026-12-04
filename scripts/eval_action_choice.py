@@ -296,7 +296,7 @@ def load_model(ckpt_path: Path, tokenizer_path: Path | None, device: str):
         elif "train_cfg" in state and (Path(state["train_cfg"]["data_dir"]) / "tokenizer.json").exists():
             tokenizer_path = Path(state["train_cfg"]["data_dir"]) / "tokenizer.json"
         else:
-            tokenizer_path = Path("tokenizers/cosmopedia-16k.json")
+            tokenizer_path = Path("tokenizers/kuon1-bilingual-24k.json")
     tokenizer = BPETokenizer.load(tokenizer_path)
     if tokenizer.vocab_size != cfg.vocab_size:
         raise ValueError(

@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import os
 import random
 import re
 import urllib.request
@@ -32,7 +33,7 @@ from collections import Counter
 from pathlib import Path
 
 from kuon_agent.tools import extract_grounded_numbers
-from scripts.distill_gemma4 import (
+from scripts.distill_filters import (
     ABSTAIN_RE,
     CITATION_RE,
     TEACHER_LEAK_RE,
@@ -544,7 +545,19 @@ def convert_record(
     return False
 
 
-def _call_openai_teacher(base_url: str, model: str, prompt: str, max_tokens: int = 780) -> str:
+def _call_openai_teacher(
+    base_url: str,
+    model: str,
+    prompt: str,
+    max_tokens: int = 780,
+    api_key: str = "",
+    max_retries: int = 4,
+) -> str:
+    import time
+    import urllib.error
+
+    base = base_url.rstrip("/")
+    url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
     payload = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -554,15 +567,33 @@ def _call_openai_teacher(base_url: str, model: str, prompt: str, max_tokens: int
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/v1/chat/completions",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=180) as res:
-        data = json.loads(res.read().decode("utf-8", errors="replace"))
-    choices = data.get("choices") or []
-    return str(choices[0]["message"]["content"]) if choices else ""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        req = urllib.request.Request(url, data=payload, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as res:
+                data = json.loads(res.read().decode("utf-8", errors="replace"))
+            choices = data.get("choices") or []
+            return str(choices[0]["message"]["content"]) if choices else ""
+        except urllib.error.HTTPError as err:
+            last_err = err
+            if err.code in (429, 500, 502, 503, 504) and attempt + 1 < max_retries:
+                delay = min(30.0, (2.5 ** (attempt + 1)) + random.uniform(0.3, 1.5))
+                time.sleep(delay)
+                continue
+            raise
+        except Exception as err:
+            last_err = err
+            if attempt + 1 < max_retries:
+                time.sleep(min(20.0, 2.0 * (attempt + 1)))
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
 
 
 def _run_openai_generation(
@@ -573,6 +604,7 @@ def _run_openai_generation(
     model: str,
     concurrency: int = 4,
     max_tokens: int = 780,
+    api_key: str = "",
 ) -> dict[str, str]:
     cached: dict[str, str] = {}
     if cache_path.is_file():
@@ -595,7 +627,7 @@ def _run_openai_generation(
     with cache_path.open("a", encoding="utf-8") as f_out:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
             fut_map = {
-                pool.submit(_call_openai_teacher, base_url, model, s["prompt"], max_tokens): s
+                pool.submit(_call_openai_teacher, base_url, model, s["prompt"], max_tokens, api_key): s
                 for s in pending
             }
             for fut in concurrent.futures.as_completed(fut_map):
@@ -741,6 +773,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--backend", choices=["openai", "hf"], default="openai")
     ap.add_argument("--base-url", default="http://127.0.0.1:8081", help="OpenAI-compatible teacher URL")
+    ap.add_argument("--api-key-env", default="", help="Env var holding Bearer API key (auto-checks NVIDIA_API_KEY / OPENAI_API_KEY)")
     ap.add_argument("--model", default="kuon", help="Model ID for openai server or HF hub ID (e.g. google/gemma-4-E4B-it)")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--batch-size", type=int, default=16)
@@ -752,6 +785,7 @@ def main() -> None:
     ap.add_argument("--explain", type=int, default=1200)
     ap.add_argument("--multiturn", type=int, default=900)
     ap.add_argument("--merge-base-dir", type=Path, default=None, help="Optional v4.2 Stage-3 anchor dir to replay")
+    ap.add_argument("--anchor-repeat", type=int, default=1, help="Replay multiplier for train anchor rows to protect v4.2 calibration/causal accuracy")
     ap.add_argument("--tokenizer", type=Path, default=None, help="Optional tokenizer.json to enforce 1024-token budget")
     ap.add_argument("--block-size", type=int, default=1024)
     ap.add_argument("--seed", type=int, default=2026)
@@ -782,8 +816,13 @@ def main() -> None:
 
     cache_path = args.out / "raw_cache.jsonl"
     if args.backend == "openai":
+        api_key = ""
+        if args.api_key_env:
+            api_key = os.environ.get(args.api_key_env, "").strip()
+        if not api_key:
+            api_key = (os.environ.get("NVIDIA_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
         raw_map = _run_openai_generation(
-            specs, cache_path, base_url=args.base_url, model=args.model, concurrency=args.concurrency
+            specs, cache_path, base_url=args.base_url, model=args.model, concurrency=args.concurrency, api_key=api_key
         )
     else:
         raw_map = _run_hf_generation(
@@ -830,14 +869,19 @@ def main() -> None:
             pref_tr.append(r)
 
     if args.merge_base_dir and args.merge_base_dir.is_dir():
-        for split, dst in (("sft_train.jsonl", sft_tr), ("sft_val.jsonl", sft_va)):
+        rep = max(1, int(args.anchor_repeat))
+        for split, dst, mult in (("sft_train.jsonl", sft_tr, rep), ("sft_val.jsonl", sft_va, 1)):
             p = args.merge_base_dir / split
             if p.is_file():
-                dst.extend(json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip())
-        for split, dst in (("prefs_train.jsonl", pref_tr), ("prefs_val.jsonl", pref_va)):
+                base_rows = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                for _ in range(mult):
+                    dst.extend(base_rows)
+        for split, dst, mult in (("prefs_train.jsonl", pref_tr, rep), ("prefs_val.jsonl", pref_va, 1)):
             p = args.merge_base_dir / split
             if p.is_file():
-                dst.extend(json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip())
+                base_rows = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                for _ in range(mult):
+                    dst.extend(base_rows)
 
     tr_users = {" ".join(r["user"].casefold().split()) for r in sft_tr if r.get("user")}
     sft_va = [r for r in sft_va if " ".join(r.get("user", "").casefold().split()) not in tr_users]

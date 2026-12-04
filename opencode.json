@@ -1,0 +1,15 @@
+{
+  "mcp": {
+    "servers": {
+      "colab": {
+        "type": "local",
+        "command": [
+          "/home/esb/.local/bin/colab-mcp"
+        ],
+        "environment": {
+          "BROWSER": "/mnt/c/Windows/System32/rundll32.exe url.dll,FileProtocolHandler %s"
+        }
+      }
+    }
+  }
+}

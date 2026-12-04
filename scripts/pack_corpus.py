@@ -2,7 +2,7 @@
 
 Usage:
     python scripts/pack_corpus.py --input /kaggle/input/.../cosmopedia.txt \
-        --tokenizer tokenizers/cosmopedia-16k.json --out data/cosmopedia \
+        --tokenizer tokenizers/kuon1-bilingual-24k.json --out data/cosmopedia \
         --max-tokens 400000000 --workers 2
 """
 

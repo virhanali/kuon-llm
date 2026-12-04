@@ -1,4 +1,4 @@
-"""Offline tests for the Kuon 1.1 non-coding Gemma 4 distillation script."""
+"""Offline tests for the Kuon 1.1 non-coding distillation script."""
 
 from scripts.distill_kuon11 import (
     build_casual_identity_rows,

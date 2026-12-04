@@ -116,13 +116,29 @@ def main() -> None:
         if repo.exists():
             shutil.rmtree(repo)
         repo.mkdir(parents=True, exist_ok=True)
-        code_tar = find_input_file("kuon-code.tar")
-        with tarfile.open(code_tar) as tf:
-            tf.extractall(repo)
-        base = find_input_file("kuon-2-loop-best.pt")
+        try:
+            code_tar = find_input_file("kuon-code.tar")
+            with tarfile.open(code_tar) as tf:
+                tf.extractall(repo)
+        except FileNotFoundError:
+            script_match = find_input_file("distill_kuon11.py")
+            src_repo = script_match.parents[1]
+            shutil.copytree(src_repo, repo, dirs_exist_ok=True)
+        base = find_input_file("kuon-1-int8.pt")
         tok_path = find_input_file("tokenizer.json")
-        v42_dir = find_input_file("sft_train.jsonl").parent
+        # Prefer pre-distilled Nemo3 dataset if attached, otherwise fall back to v4.2 + live distill
+        prebuilt_matches = [
+            p.parent for p in Path("/kaggle/input").rglob("sft_train.jsonl")
+            if "nemo3" in str(p).lower() or "noncoding-distill" in str(p).lower()
+        ]
+        if prebuilt_matches:
+            prebuilt_dist_dir: Path | None = prebuilt_matches[0]
+            v42_dir = prebuilt_dist_dir
+        else:
+            prebuilt_dist_dir = None
+            v42_dir = find_input_file("sft_train.jsonl").parent
     else:
+        prebuilt_dist_dir = None
         if not (repo / "scripts/distill_kuon11.py").is_file():
             if repo.exists():
                 shutil.rmtree(repo)
@@ -132,51 +148,66 @@ def main() -> None:
                 with tarfile.open(tf_path) as tf:
                     tf.extractall(repo)
                 tf_path.unlink()
-        s2_dir = work_root / "kuon2-s2-ckpt"
-        dl("virhanali/kuon2-300m-stage2-ckpts", s2_dir, ["kuon-2-loop-best.pt", "tokenizer.json"])
-        base = s2_dir / "kuon-2-loop-best.pt"
+        s2_dir = work_root / "kuon1-ckpt"
+        dl("virhanali/kuon-1-release", s2_dir, ["kuon-1-int8.pt", "tokenizer.json"])
+        base = s2_dir / "kuon-1-int8.pt"
         tok_path = s2_dir / "tokenizer.json"
-        v42_dir = work_root / "kuon2-stage3-v42-data"
-        if v42_dir.exists():
-            shutil.rmtree(v42_dir)
-        dl(
-            "virhanali/kuon2-stage3-v42-data", v42_dir,
-            ["sft_train.jsonl", "sft_val.jsonl", "prefs_train.jsonl", "prefs_val.jsonl"],
-        )
+        prebuilt_slug = (os.environ.get("KUON_DISTILL_DATASET") or "").strip()
+        if prebuilt_slug:
+            prebuilt_dist_dir = work_root / "kuon11-prebuilt-data"
+            if prebuilt_dist_dir.exists():
+                shutil.rmtree(prebuilt_dist_dir)
+            dl(
+                prebuilt_slug, prebuilt_dist_dir,
+                ["sft_train.jsonl", "sft_val.jsonl", "prefs_train.jsonl", "prefs_val.jsonl"],
+            )
+            v42_dir = prebuilt_dist_dir
+        else:
+            v42_dir = work_root / "kuon11-anchor-data"
+            if v42_dir.exists():
+                shutil.rmtree(v42_dir)
+            dl(
+                "virhanali/kuon11-nemo3-distill-data", v42_dir,
+                ["sft_train.jsonl", "sft_val.jsonl", "prefs_train.jsonl", "prefs_val.jsonl"],
+            )
 
     assert (repo / "scripts/distill_kuon11.py").is_file(), "distill_kuon11.py missing in repo"
     dist_dir = work_root / "kuon11-distill-data"
     dist_dir.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": str(repo), "MKL_THREADING_LAYER": "GNU"}
 
-    # Step 1: Non-coding Gemma 4 E4B-IT distillation (resumable via raw_cache.jsonl)
-    base_cmd = [
-        sys.executable, "-u", str(repo / "scripts/distill_kuon11.py"),
-        "--out", str(dist_dir),
-        "--backend", "hf",
-        "--model", "google/gemma-4-E4B-it",
-        "--casual", "250",
-        "--open-consult", "700",
-        "--doc-summary", "550",
-        "--writing", "650",
-        "--explain", "550",
-        "--multiturn", "400",
-        "--merge-base-dir", str(v42_dir),
-        "--tokenizer", str(tok_path),
-        "--block-size", "1024",
-        "--load-in-4bit",
-    ]
-    bs_candidates = ["16", "8", "4"] if vram_gb >= 20.0 else ["8", "4", "2"]
-    distill_ok = False
-    for bs in bs_candidates:
-        try:
-            run(base_cmd + ["--batch-size", bs], cwd=str(repo), env=env)
-            distill_ok = True
-            break
-        except subprocess.CalledProcessError:
-            print(f"[kuon11] distillation failed at batch-size={bs}, retrying smaller batch...", flush=True)
-            torch.cuda.empty_cache()
-    assert distill_ok, "Distillation failed across all batch sizes"
+    if prebuilt_dist_dir is not None:
+        print(f"[kuon11] using prebuilt distilled dataset from {prebuilt_dist_dir}", flush=True)
+        dist_dir = prebuilt_dist_dir
+    else:
+        # Step 1: Non-coding Gemma 4 E4B-IT distillation (resumable via raw_cache.jsonl)
+        base_cmd = [
+            sys.executable, "-u", str(repo / "scripts/distill_kuon11.py"),
+            "--out", str(dist_dir),
+            "--backend", "hf",
+            "--model", "google/gemma-4-E4B-it",
+            "--casual", "250",
+            "--open-consult", "700",
+            "--doc-summary", "550",
+            "--writing", "650",
+            "--explain", "550",
+            "--multiturn", "400",
+            "--merge-base-dir", str(v42_dir),
+            "--tokenizer", str(tok_path),
+            "--block-size", "1024",
+            "--load-in-4bit",
+        ]
+        bs_candidates = ["16", "8", "4"] if vram_gb >= 20.0 else ["8", "4", "2"]
+        distill_ok = False
+        for bs in bs_candidates:
+            try:
+                run(base_cmd + ["--batch-size", bs], cwd=str(repo), env=env)
+                distill_ok = True
+                break
+            except subprocess.CalledProcessError:
+                print(f"[kuon11] distillation failed at batch-size={bs}, retrying smaller batch...", flush=True)
+                torch.cuda.empty_cache()
+        assert distill_ok, "Distillation failed across all batch sizes"
 
     torch.cuda.empty_cache()
 
@@ -190,19 +221,19 @@ def main() -> None:
         sys.executable, "-u", str(repo / "notebooks/kuon1_stage3_align_runner.py"),
         "--base", str(base), "--out", str(s3_out),
         "--sft-data", str(dist_dir), "--prefs-data", str(dist_dir),
-        "--model-tag", "kuon-1-1",
+        "--model-tag", "kuon-1",
         "--sft-steps", "2400", "--sft-lr", "2e-5",
         "--align-method", "apo_zero", "--align-steps", "700", "--align-lr", "3e-6",
         "--beta", "1.0", "--sft-weight", "0.35", "--grad-checkpoint",
     ], cwd=str(repo), env=env, log_path=s3_log)
 
     # Step 3: Package clean release artifacts
-    rel = work_root / "kuon11-release"
+    rel = work_root / "kuon1-release"
     if rel.exists():
         shutil.rmtree(rel)
     rel.mkdir(parents=True)
     ck3 = s3_out / "checkpoints"
-    for fn in ("kuon-1-1-int8.pt", "kuon-1-1-inference.pt", "tokenizer.json"):
+    for fn in ("kuon-1-int8.pt", "kuon-1-inference.pt", "tokenizer.json"):
         if (ck3 / fn).is_file():
             shutil.copy2(ck3 / fn, rel / fn)
     if not (rel / "tokenizer.json").is_file():
@@ -254,8 +285,8 @@ def main() -> None:
             run(["kaggle", "datasets", "version", "-p", str(ds_pkg), "-m", "Kuon 1.1 non-coding Gemma4-E4B + v4.2 anchor"])
 
         (rel / "dataset-metadata.json").write_text(json.dumps({
-            "title": "Kuon-2 300M Release Artifacts",
-            "id": "virhanali/kuon2-300m-release",
+            "title": "Kuon 1.1 Release Artifacts",
+            "id": "virhanali/kuon-1-1-release",
             "licenses": [{"name": "other"}],
         }))
         run([

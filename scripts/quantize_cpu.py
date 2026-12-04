@@ -2,8 +2,8 @@
 
 Usage:
     PYTHONPATH=. python scripts/quantize_cpu.py \
-        --checkpoint checkpoints/kuon-2-inference.pt \
-        --out checkpoints/kuon-2-int8.pt \
+        --checkpoint checkpoints/kuon-1-inference.pt \
+        --out checkpoints/kuon-1-int8.pt \
         --threads 4 --bench
 """
 

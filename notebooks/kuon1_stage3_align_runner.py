@@ -37,10 +37,10 @@ def locate_loop_ckpt(explicit: str | None = None) -> Path:
     for base in (Path("/kaggle/input"), Path("/content"), ROOT / "checkpoints"):
         if not base.exists():
             continue
-        for name in ("kuon-2-loop-best.pt", "kuon-2-loop-last.pt", "kuon-1-loop-best.pt", "kuon-1-loop-last.pt"):
+        for name in ("kuon-1-int8.pt", "kuon-1-loop-best.pt", "kuon-1-loop-last.pt"):
             for match in base.rglob(name):
                 return match
-    raise FileNotFoundError("Could not locate kuon-2-loop-best.pt or kuon-1-loop-best.pt (pass --base)")
+    raise FileNotFoundError("Could not locate a Kuon 1 checkpoint (pass --base)")
 
 
 def run_eval_suite(

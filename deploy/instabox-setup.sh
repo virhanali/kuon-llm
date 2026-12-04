@@ -7,13 +7,13 @@
 #
 # Usage (on InstaBox Linux medium machine with Auto-pause enabled):
 #   Set in InstaBox Secrets: KAGGLE_API_TOKEN, KUON_API_KEY, KUON_SEMANTIC_RAG=1, EXA_API_KEY
-#   export KUON_KAGGLE_DATASET="virhanali/kuon2-300m-release"
+#   export KUON_KAGGLE_DATASET="virhanali/kuon-1-release"
 #   bash deploy/instabox-setup.sh
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-$HOME/kuon-llm}"
 CKPT_DIR="${CKPT_DIR:-$APP_DIR/checkpoints/release}"
-CKPT_FILE="${CKPT_FILE:-kuon-2-int8.pt}"
+CKPT_FILE="${CKPT_FILE:-kuon-1-int8.pt}"
 PORT="${PORT:-8000}"
 THREADS="${KUON_CPU_THREADS:-4}"
 

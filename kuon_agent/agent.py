@@ -47,7 +47,7 @@ _CHANGE_TERMS = re.compile(
 )
 _SALES_CHANGE_REQUEST = re.compile(
     r"(?:"
-    r"(?:berapa|hitung(?:kan)?|cari|tentukan)?\s*(?:persen(?:tase)?\s+)?(?:perubahan|kenaikan|penurunan)\s+(?:omzet|omset|pendapatan|penjualan)"
+    r"(?:berapa|hitung(?:kan)?|cari|tentukan)?\s*(?:persen(?:tase)?\s+)?(?:perubahan|kenaikan|penurunan)(?:\s+persen(?:tase)?)?\s+(?:omzet|omset|pendapatan|penjualan)"
     r"|(?:omzet|omset|pendapatan|penjualan)\s+.*?(?:perubahan|turun|naik).*?(?:persen|%)"
     r"|(?:berapa\s+persen(?:tase)?)\s+(?:perubahan\s+|kenaikan\s+|penurunan\s+)?(?:omzet|omset|pendapatan|penjualan)"
     r"|(?:what\s+(?:is|was)|calculate|compute|find)?\s*(?:the\s+)?(?:revenue|sales(?:\s+revenue)?)\s+(?:percent(?:age)?\s+)?change"
@@ -807,6 +807,40 @@ def _find_sales_request(text: str) -> str:
     )
 
 
+_INLINE_AMT_PAT = r"(?:Rp\s*|[$€£])?\d+(?:[.,]\d+)*(?:\s*(?:juta|jt|ribu|rb|miliar|milyar|billion|million|k|m|b))?"
+_INLINE_PERIOD_PAIR_RES = (
+    re.compile(
+        rf"\b((?:bulan|minggu|tahun|kuartal|periode)\s+lalu)\b[^0-9]{{0,24}}?({_INLINE_AMT_PAT})"
+        rf".*?\b((?:bulan|minggu|tahun|kuartal|periode)\s+ini)\b[^0-9]{{0,24}}?({_INLINE_AMT_PAT})",
+        re.I,
+    ),
+    re.compile(
+        rf"\b(last\s+(?:month|week|year|quarter|period))\b[^0-9]{{0,24}}?({_INLINE_AMT_PAT})"
+        rf".*?\b(this\s+(?:month|week|year|quarter|period))\b[^0-9]{{0,24}}?({_INLINE_AMT_PAT})",
+        re.I,
+    ),
+    re.compile(
+        rf"\b(?:dari|from)\s+({_INLINE_AMT_PAT})\s+(?:ke|to|menjadi)\s+({_INLINE_AMT_PAT})",
+        re.I,
+    ),
+)
+
+
+def _extract_inline_two_period_revenue(text: str) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    """Extract two period/amount pairs from prose when no Markdown/CSV table is provided."""
+    for idx, pat in enumerate(_INLINE_PERIOD_PAIR_RES):
+        m = pat.search(text)
+        if not m:
+            continue
+        if idx < 2:
+            p1, v1, p2, v2 = m.group(1).strip(), m.group(2).strip(), m.group(3).strip(), m.group(4).strip()
+        else:
+            p1, v1, p2, v2 = "periode awal", m.group(1).strip(), "periode akhir", m.group(2).strip()
+        if parse_amount(v1)[0] is not None and parse_amount(v2)[0] is not None:
+            return (p1, v1), (p2, v2)
+    return None
+
+
 def _answer_sales_change(
     user_msgs: list[str],
     indonesian: bool,
@@ -856,6 +890,13 @@ def _answer_sales_change(
     except ValueError:
         headers, rows = [], []
     columns = [i for i, h in enumerate(headers) if h.casefold() in _REVENUE_HEADERS]
+    if (len(columns) != 1 or len(rows) < 2) and not table_text:
+        inline_pair = _extract_inline_two_period_revenue(request) or _extract_inline_two_period_revenue(" ".join(user_msgs))
+        if inline_pair is not None:
+            (p1_lbl, p1_val), (p2_lbl, p2_val) = inline_pair
+            headers = ["Periode" if indonesian else "Period", "Omzet" if indonesian else "Revenue"]
+            rows = [[p1_lbl, p1_val], [p2_lbl, p2_val]]
+            columns = [1]
     if len(columns) != 1 or len(rows) < 2:
         return reply(
             "Bisa kirim tabel minimal dua periode dengan satu kolom omzet untuk menghitung persentase perubahannya?",
