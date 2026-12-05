@@ -1,4 +1,4 @@
-# Kuon 1.1 Finale di Kaggle T4 x2 (uji kelayakan)
+# Kuon 1.1 Finale di GPU gratis (uji kelayakan)
 
 ```json
 {
@@ -14,6 +14,18 @@
     "Ini BUKAN Kuon 1.1 Finale: adaptor LoRA Kuon belum terpasang (konverter GGUF belum mendukung qwen4exp).",
     "Uji MBPP pada run ini tidak menghasilkan baris (filter task_id), jadi belum ada skor kode.",
     "Kualitas IQ1_S tidak diukur terhadap FP8; jawaban contoh benar secara isi tetapi belum dinilai sistematis."
-  ]
+  ],
+  "uji_colab_l4": {
+    "gpu": "NVIDIA L4 22 GB (A100 diminta, Colab menolak)",
+    "kuantisasi": "IQ1_S, satu GPU",
+    "model_dimuat": true,
+    "waktu_jawab_detik": 16.9,
+    "lora_terpasang": false,
+    "catatan": [
+      "Colab L4 menjawab 16,9 detik vs Kaggle T4 x2 39 detik: satu GPU lebih efisien.",
+      "Uji MBPP mengembalikan 0 baris karena filter task_id memakai int() pada nilai non-numerik. Bug skrip, sudah diperbaiki; kualitas kode belum terukur."
+    ]
+  },
+  "kesimpulan": "Jalur gratis menjalankan model basis 35B terbukti bekerja di Kaggle T4 x2 dan Colab L4. Finale dengan LoRA belum bisa, karena convert_lora_to_gguf.py belum mendukung arsitektur qwen4exp. Kualitas IQ1_S belum diukur terhadap FP8."
 }
 ```

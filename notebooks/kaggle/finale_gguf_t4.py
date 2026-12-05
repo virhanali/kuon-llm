@@ -176,8 +176,12 @@ def mbpp_probe(limit: int = 3) -> list[dict]:
     from datasets import load_dataset
 
     ds = load_dataset("google-research-datasets/mbpp", "full", split="test")
-    rows = [r for r in ds if 601 <= int(r["task_id"]) <= 610][:limit]
-    print(f"[mbpp] {len(rows)} rows selected from {len(ds)}", flush=True)
+    def _tid(row: dict) -> int:
+        raw = str(row.get("task_id", "")).strip()
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        return int(digits) if digits else -1
+    rows = [r for r in ds if 601 <= _tid(r) <= 610][:limit]
+    print(f"[mbpp] {len(rows)} rows selected from {len(ds)} | sample id={ds[0].get('task_id')!r}", flush=True)
     if not rows:
         return [{"error": "no mbpp rows", "total": len(ds)}]
     out = []
