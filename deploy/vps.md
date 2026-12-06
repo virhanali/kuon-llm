@@ -37,10 +37,19 @@ curl -s localhost:8000/health
 ## 4. systemd service
 
 ```bash
+# Bearer auth for /v1/*. Without this file the API accepts anyone.
+sudo install -d -m 750 /etc/kuon
+printf 'KUON_API_KEY=%s\n' "$(openssl rand -hex 24)" | sudo tee /etc/kuon/kuon-api.env >/dev/null
+sudo chmod 600 /etc/kuon/kuon-api.env
+
 sudo cp deploy/kuon-studio.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now kuon-studio
 ```
+
+`/health` stays open for the landing page probe. `/v1/models` and
+`/v1/chat/completions` return 401 without the matching Bearer key, and `/`
+redirects to https://kuonstudio.com/kuon once auth is on.
 
 ## 5. Caddy (kuonstudio.com + TLS otomatis)
 

@@ -10,6 +10,8 @@ WorkingDirectory=/home/ubuntu/kuon-llm
 Environment=KUON_ENGINE=ollama
 Environment=OLLAMA_MODEL=qwen2.5:3b
 Environment=OLLAMA_HOST=http://127.0.0.1:11434
+# Bearer auth for /v1/* (KUON_API_KEY=...). Keep it out of this file.
+EnvironmentFile=-/etc/kuon/kuon-api.env
 # optional local RAG index:
 # Environment=KUON_RAG=/home/ubuntu/notes
 ExecStart=/home/ubuntu/kuon-llm/venv/bin/python -m kuon_agent.server --engine ollama --bind 127.0.0.1 --port 8000

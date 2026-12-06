@@ -6,8 +6,9 @@ Endpoints:
     POST /v1/chat/completions    OpenAI chat completions (stream=false|true)
     GET  /health                 liveness probe
 
-Compatible clients can point at it with a base URL of http://host:8000/v1
-and any API key (the server ignores Authorization). Extra fields
+Compatible clients can point at it with a base URL of http://host:8000/v1.
+When KUON_API_KEY is set, /v1/models and /v1/chat/completions require
+`Authorization: Bearer <key>`; /health stays open. Extra fields
 `x_sources` and `x_notes` are added to responses for the UI; standard
 clients simply ignore them.
 
@@ -277,11 +278,22 @@ def build_handler(agent, model_name: str = "kuon-agent",
             token = hdr[7:].strip()
             return hmac.compare_digest(token, api_key)
 
-        def _json(self, status: int, payload: dict):
+        def _unauthorized(self):
+            # The POST body was never read, so a keep-alive connection would
+            # parse those leftover bytes as the next request (HTTP 501 after a
+            # proxy). Close it instead of replaying garbage.
+            self.close_connection = True
+            self._json(401, {"error": {"message": "unauthorized",
+                                       "code": "invalid_api_key"}},
+                      extra_headers={"Connection": "close"})
+
+        def _json(self, status: int, payload: dict, extra_headers: dict | None = None):
             body = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, value)
             self._cors()
             self.end_headers()
             self.wfile.write(body)
@@ -305,7 +317,7 @@ def build_handler(agent, model_name: str = "kuon-agent",
                 self.wfile.write(body)
             elif path == "/v1/models":
                 if not self._authorized():
-                    self._json(401, {"error": {"message": "unauthorized", "code": "invalid_api_key"}})
+                    self._unauthorized()
                     return
                 self._json(200, {
                     "object": "list",
@@ -334,7 +346,7 @@ def build_handler(agent, model_name: str = "kuon-agent",
                 self._json(404, {"error": {"message": "not found"}})
                 return
             if not self._authorized():
-                self._json(401, {"error": {"message": "unauthorized", "code": "invalid_api_key"}})
+                self._unauthorized()
                 return
             sse_started = False
             try:
@@ -629,7 +641,9 @@ def main() -> None:
     args = ap.parse_args()
 
     agent = agent_from_env(args)
-    agents = {"kuon-agent": agent}
+    # The Worker and the landing playground ask for "kuon-1"; keep that id
+    # resolvable so a strict client never falls back to the wrong model.
+    agents = {"kuon-agent": agent, "kuon-1": agent}
     extra_model = args.ollama_model or os.environ.get("KUON_OLLAMA_MODEL")
     if extra_model:
         agents["qwen"] = KuonAgent(OllamaEngine(model=extra_model),
