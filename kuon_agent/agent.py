@@ -94,7 +94,9 @@ _AMOUNT_CAPTURE = (
 )
 _FIELD_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     "revenue": (
-        re.compile(rf"\b(?:omzet|omset|pendapatan|gross\s+revenue|total\s+revenue|revenue|penjualan)\b(?:\s+(?:bulan|minggu|pekan|tahun|kuartal)\s+(?:ini|lalu))?\s*(?:is|was|adalah|sebesar|=|:|of)?\s*{_AMOUNT_CAPTURE}", re.I),
+        # "harga/biaya pokok penjualan" is COGS, not revenue: without these
+        # guards the COGS amount overwrote revenue and margin came out 0%.
+        re.compile(rf"\b(?:omzet|omset|pendapatan|gross\s+revenue|total\s+revenue|revenue|(?<!pokok )penjualan)\b(?:\s+(?:bulan|minggu|pekan|tahun|kuartal)\s+(?:ini|lalu))?\s*(?:is|was|adalah|sebesar|=|:|of)?\s*{_AMOUNT_CAPTURE}", re.I),
     ),
     "cogs": (
         re.compile(rf"\b(?:hpp|cogs|cost\s+of\s+goods\s+sold|harga\s+pokok(?:\s+penjualan)?|biaya\s+pokok(?:\s+penjualan)?)\b(?:\s+(?:bulan|minggu|pekan)\s+(?:ini|lalu))?\s*(?:is|was|adalah|sebesar|=|:|of)?\s*{_AMOUNT_CAPTURE}", re.I),
