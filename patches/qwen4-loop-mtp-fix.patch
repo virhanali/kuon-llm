@@ -1,6 +1,10 @@
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12ee9..6efd95974 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -26,6 +26,13 @@
+@@ -24,6 +24,14 @@ static void qwen4exp_require_arr_len(llama_model_loader & ml, llm_kv kid, uint32
+ }
+ 
  void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
 +    // MTP weights are optional (load_mtp defaults to false). Without them the extra
 +    // block is never loaded, so drop it from the layer count -- mirrors

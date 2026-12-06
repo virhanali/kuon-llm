@@ -54,6 +54,19 @@ karena membawa satu blok MTP, sehingga guard melempar error.
 `llama_model_deepseek4`. Perbaikannya kecil, ada di
 `patches/qwen4-loop-mtp-fix.patch`.
 
+## Status verifikasi ulang (6 Des 2026, setelah reboot)
+
+| Pemeriksaan | Hasil |
+|---|---|
+| Dua patch berurutan dari repo bersih | **lolos** (lewat `scripts/patch_llama_looped_qwen4.sh`) |
+| `cmake` konfigurasi | lolos |
+| `llama-server` terkompilasi | **berhasil** (build 12977) |
+| `QWEN4_LOOP_PASSES` di binary | ada |
+| Guard "40-layer Qwen4" di binary | ada |
+
+Patch MTP yang saya tulis sebelumnya sempat cacat (hunk tidak lengkap) dan sudah
+diperbaiki; sekarang teruji lewat `git apply` dari keadaan bersih.
+
 ## Yang belum terverifikasi
 
 - **Belum ada uji dengan GGUF sungguhan.** Yang terbukti baru: patch terpasang,
