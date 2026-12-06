@@ -12,7 +12,7 @@ tanpa menambah bobot. Ada dua karya berbeda yang sering dicampur di media sosial
 | | Blog tiltastech (`sliderforthewin`) | Repo `Shokou1` di Hugging Face |
 |---|---|---|
 | Layer diulang | **L12–27 (16 layer)** | **L20–23 (4 layer)** |
-| Mekanisme | Adapter 22,8 MB + plugin vLLM | Patch runtime llama.cpp |
+| Mekanisme | Adapter 22,8 MB (`HCWorkspaceEntry` + 4 `HCCrossPassMixers`, 0 LoRA; `vLLM`/`sushi`/`Hibana`) | Patch runtime llama.cpp |
 | LiveCodeBench v6 | 48,3% → **66,7%** | tidak diukur |
 | AIME 2024 | 86,7% → 93,3% | tidak diukur |
 | GPQA Diamond | tidak diukur | **kalah**: 54 benar vs 66 single-pass |
@@ -25,13 +25,12 @@ besarnya milik blog; repo Shokou1 hanya melaporkan satu contoh perbaikan kode.
 | Uji | Menang/Kalah | n | p |
 |---|---|---|---|
 | LiveCodeBench v6 | +14/−3 | 60 | **0,013** |
-| LCB Hard | +15/−3 | 33 | **0,008** |
+| LCB Hard (`lcb_dsv41_all33`) | +6/−2 | 33 | 0,289 |
 | AIME 2024 | +2/−0 | 30 | 0,50 |
 | AIME 2025 | +1/−0 | 30 | 1,00 |
 | BFCL | +4/−0 | 120 | 0,125 |
 
-Hanya dua uji kode yang signifikan. Kenaikan AIME berasal dari dua soal dan
-tidak didukung statistik.
+Hanya **LiveCodeBench v6** (`p = 0,013`) yang signifikan secara statistik secara individu pada α = 0,05. `LCB Hard` (`6/33 → 10/33`, `+6/−2`) dan kenaikan AIME (`+2/−0` dan `+1/−0`) masih berada di dalam rentang variasi acak bila diuji terpisah, meski secara agregat 8 suite (681 soal) total skor naik dari 561 ke 585 (`+24` soal bersih, `0` regresi).
 
 ## Pemasangan patch di llama.cpp b12977 (terverifikasi)
 
@@ -71,9 +70,13 @@ diperbaiki; sekarang teruji lewat `git apply` dari keadaan bersih.
 
 - **Belum ada uji dengan GGUF sungguhan.** Yang terbukti baru: patch terpasang,
   kode terkompilasi, guard dan simbol ada di binary.
-- Uji model butuh unduhan ~20 GiB (IQ1_S) atau 33,5 GiB (Q4) dan RAM besar;
-  mesin lokal (8 GB) tidak cukup.
-- Kompilasi ulang perlu dilakukan setelah reboot karena `/tmp` terhapus.
+- Uji model butuh unduhan ~20 GiB (`IQ1_S`) atau 33,5 GiB (`Q4`) untuk jalur `llama.cpp` dan RAM/VRAM besar; mesin lokal (8,7 GiB RAM, tanpa GPU NVIDIA) tidak cukup untuk `llama.cpp` GGUF biasa.
+- Binary hasil build `llama-server` + `libllama.so.1.1.1` sudah disalin permanen ke `/home/esb/bin/llama-looped/` (wrapper: `/home/esb/bin/llama-server-looped`) agar tidak hilang saat reboot/pembersihan `/tmp`.
+
+## Catatan tambahan: LookAtMyQuant (3,5 GB peak RAM) & twit `@mushanchu1`
+
+- **LookAtMyQuant (`TeksEdge` / `ShinMegamiBoson/lookatmyquant`):** `Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB` memang bisa berjalan di **3,5 GB peak RAM** (`2,90 GB` bobot panas + `0,256 GB` LRU cache + `~0,45 GB` KV) dengan streaming cold experts & tabel n-gram dari flash (`15,62 GB` cold / `18,56 GB` total di disk; akurasi `85,17%` mode `stock` vs `87,07%` BF16). Namun formatnya `qwen4-packed-1-split` (MLX/CUDA + fallback PyTorch CPU untuk uji), **bukan GGUF**, belum mendukung adapter loop `sliderforthewin`, dan tidak memuat PEFT LoRA Kuon 1.1.
+- **Twit `@mushanchu1` (`sliderforthewin/Looped-Qwen4-35B-A3B`):** Merujuk langsung ke karya `@jasontitus` (`L12..27`, 22,8 MB, 0 LoRA), bukan `Shokou1`. Dua koreksi kecil atas ringkasan twit: `T=3` adalah 3 pass total (1 dasar + 2 ekstra), dan klaim `~2×` lebih cepat di M5 Max merujuk pada pengurangan token/waktu jawab seri `Looped-Qwen3.8-27B` — pada `Qwen4-35B-A3B` di H100, `T=3` memang memangkas token (`-5,3%` LCB v6, `-13,9%` AIME 2025), tetapi throughput turun ~2× (`2.495 → 1.121 tok/s`). Patch `llama.cpp` di repo ini (`Shokou1`, `L20..23` tanpa bridge) tetap berbeda dari mekanisme `HCWorkspaceEntry`/`HCCrossPassMixers` milik `sliderforthewin`.
 
 ## Berkas
 
