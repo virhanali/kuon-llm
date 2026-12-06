@@ -1,0 +1,43 @@
+{
+  "base_model": "Qwen/Qwen4-35B-A3B",
+  "base_revision": "849378c8db0d4537b7c6731738147378729d8920",
+  "llama_cpp_revision": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
+  "loop_range_zero_based_half_open": [
+    20,
+    24
+  ],
+  "quantization_sources": {
+    "q4": {
+      "quantization": "Q4_K_M",
+      "repo": "ggml-org/Qwen4-35B-A3B-GGUF-old",
+      "revision": "139730111990ae9f6dee8c4660d15a3b7a127c95",
+      "directory": "ggml-org-Q4_K_M",
+      "files": [
+        {
+          "name": "Qwen4-35B-A3B-Q4_K_M.gguf",
+          "bytes": 36007915136,
+          "sha256": "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea"
+        }
+      ],
+      "mtp_sidecar": {
+        "name": "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+        "bytes": 1288913120,
+        "sha256": "f77f351497d0f9143b8164a20170468715b77265370f75b5bc06e08c78e54330"
+      }
+    }
+  },
+  "variants": {
+    "2x-q4": {
+      "passes": 2,
+      "quantization_source": "q4",
+      "graph_layers": 44,
+      "hub_name": "Looped-Qwen4-35B-A3B-2x-q4"
+    },
+    "3x-q4": {
+      "passes": 3,
+      "quantization_source": "q4",
+      "graph_layers": 48,
+      "hub_name": "Looped-Qwen4-35B-A3B-3x-q4"
+    }
+  }
+}

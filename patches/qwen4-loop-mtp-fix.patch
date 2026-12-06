@@ -1,0 +1,15 @@
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -26,6 +26,13 @@
+ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
++    // MTP weights are optional (load_mtp defaults to false). Without them the extra
++    // block is never loaded, so drop it from the layer count -- mirrors
++    // llama_model_deepseek4. Recurrent-depth patches (QWEN4_LOOP_PASSES) require
++    // n_layer() == 40; the GGUF declares 41 with MTP, which the guard rejects.
++    if (hparams.n_layer_nextn > 0 && !ml.load_mtp) {
++        hparams.n_layer_nextn = 0;
++    }
++
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all, false);
+     ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp, false);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
