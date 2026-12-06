@@ -309,6 +309,15 @@ def build_handler(agent, model_name: str = "kuon-agent",
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
+                if api_key:
+                    # The built-in demo page calls /v1/* without a header, so with
+                    # bearer auth on it can only show a dead form. Send visitors
+                    # to the real playground instead.
+                    self.send_response(302)
+                    self.send_header("Location", "https://kuonstudio.com/kuon")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 body = INDEX_HTML.encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
