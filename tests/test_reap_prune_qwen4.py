@@ -15,8 +15,10 @@ from scripts.reap_prune_qwen4 import (
     build_calibration_texts,
     build_keep_plan,
     estimate_gguf_bytes,
+    load_reap_stats,
     prune_in_memory_model,
     prune_safetensors_dir,
+    save_reap_stats,
     select_experts_to_keep,
     summarize_reap,
 )
@@ -149,6 +151,7 @@ def test_reap_hooks_and_pruning_3d_zero_loss_on_dead_experts() -> None:
 
     report = summarize_reap(stats_map, plan)
     assert report["dead_experts_total"] == 4
+    assert report["mean_mass_retention"] >= 0.99
 
     res = prune_in_memory_model(model, plan, drop_mtp=True, drop_vision=True)
     assert res == {"pruned_layers": 2, "target_experts": 6}
@@ -242,3 +245,53 @@ def test_build_calibration_texts_and_estimate(tmp_path: Path) -> None:
     est64 = estimate_gguf_bytes(64)
     assert est64["iq4_xs_gib"] < 6.0
     assert est64["ple_iq4_nl_ssd_gib"] == 10.73
+
+
+def test_frequency_weighted_vs_conditional_mean_and_stats_persistence(tmp_path: Path) -> None:
+    st = ReapLayerStats(layer_name="model.layers.0.mlp", num_experts=6)
+    # Expert 0: workhorse (hit 200 times, mean norm=0.8 -> total sum=160.0)
+    st.update(0, torch.ones(200), torch.full((200, 1), 0.8))
+    # Expert 1: rare outlier (hit 1 time, mean norm=2.0 -> total sum=2.0)
+    st.update(1, torch.ones(1), torch.full((1, 1), 2.0))
+    # Experts 2, 3: medium workhorses (hit 50 times, mean norm=1.0 -> sum=50.0 each)
+    st.update(2, torch.ones(50), torch.full((50, 1), 1.0))
+    st.update(3, torch.ones(50), torch.full((50, 1), 1.0))
+
+    # frequency_weighted keeps [0, 2, 3] and drops 1-hit outlier #1
+    fw_kept = select_experts_to_keep(st.scores(mode="frequency_weighted"), 3, st.router_weight_sum)
+    assert fw_kept == [0, 2, 3]
+
+    # conditional_mean keeps 1-hit outlier #1 alongside [2, 3] and drops workhorse #0!
+    cm_kept = select_experts_to_keep(st.scores(mode="conditional_mean"), 3, st.router_weight_sum)
+    assert cm_kept == [1, 2, 3]
+
+    stats_path = tmp_path / "reap_stats.json"
+    save_reap_stats({"model.layers.0.mlp": st}, stats_path)
+    loaded = load_reap_stats(stats_path)
+    for k in (3, 5):
+        assert build_keep_plan(loaded, k, scoring="frequency_weighted") == build_keep_plan(
+            {"model.layers.0.mlp": st}, k, scoring="frequency_weighted"
+        )
+    rep = summarize_reap(loaded, {"model.layers.0.mlp": fw_kept}, scoring="frequency_weighted")
+    assert "mass_retention" in rep["per_layer"]["model.layers.0.mlp"]
+    assert rep["mean_mass_retention"] > 0.99
+
+
+def test_build_calibration_texts_skips_long_system_when_dialogue_exists(tmp_path: Path) -> None:
+    jsonl = tmp_path / "clean.jsonl"
+    jsonl.write_text(
+        json.dumps(
+            {
+                "messages": [
+                    {"role": "system", "content": "LONG_SYSTEM_PROMPT"},
+                    {"role": "user", "content": "Halo Kuon, hitung PPN 11% dari 100000."},
+                    {"role": "assistant", "content": "PPN 11% dari Rp 100.000 adalah Rp 11.000."},
+                ]
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    texts = build_calibration_texts(jsonl, max_samples=10)
+    assert "LONG_SYSTEM_PROMPT" not in texts[-1]
+    assert "PPN 11%" in texts[-1]

@@ -149,7 +149,7 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     WORK.mkdir(parents=True, exist_ok=True)
     sh(
-        "pip -q install -U safetensors accelerate peft huggingface_hub "
+        "pip -q install -U safetensors accelerate peft huggingface_hub xgrammar "
         "git+https://github.com/huggingface/transformers.git"
     )
 
@@ -162,7 +162,8 @@ def main() -> None:
         f"python -u {repo_root / 'scripts' / 'reap_prune_qwen4.py'} "
         f"--model {args.model} --target-experts {args.target_experts} "
         f"--calib-jsonl {repo_root / 'data' / 'kuon11-nemo3-distill' / 'sft_train.jsonl'} "
-        f"--max-calib-samples {args.max_calib_samples} --stream-shards --out-dir {pruned_dir}"
+        f"--max-calib-samples {args.max_calib_samples} --stream-shards "
+        f"--offload-dir {WORK / 'offload'} --out-dir {pruned_dir}"
     )
     if adapter_dir is not None:
         reap_cmd += f" --adapter-dir {adapter_dir}"
