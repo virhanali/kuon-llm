@@ -305,3 +305,49 @@ def test_capability_and_identity_avoid_obsolete_wording(query):
         assert "295" not in text
         assert "dari nol" not in text.lower()
         assert "from scratch" not in text.lower()
+
+
+def test_business_three_way_match_holds_overbilled_invoice_deterministically():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    prompt = (
+        "Faktur SUP-221: PO-118 tertulis 100 unit @ Rp45.000, surat jalan tertulis 95 unit, "
+        "total faktur Rp4.500.000. Tolong cocokkan ketiganya dan tunjukkan selisihnya sebelum saya ACC posting."
+    )
+    emitted: list[str] = []
+    res = agent.advise([("user", prompt)], on_token=emitted.append)
+    assert engine.calls == []
+    assert "".join(emitted) == res.answer
+    assert "TAHAN POSTING" in res.answer
+    assert "Rp4.275.000" in res.answer
+    assert "Rp225.000" in res.answer
+    assert "5 unit" in res.answer
+    assert "jangan ubah surat jalan" in res.answer.lower()
+
+
+def test_business_three_way_match_approves_exact_match():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    prompt = "Invoice INV-90: PO-10 100 unit @ Rp45.000, delivery note 100 unit, total invoice Rp4.500.000."
+    res = agent.advise([("user", prompt)])
+    assert engine.calls == []
+    assert "MATCHED" in res.answer
+    assert "Rp4,500,000" in res.answer
+
+
+def test_fusion_token_budgets_allow_complete_business_answers():
+    captured: list[int] = []
+
+    class _CapEngine(_FakeChatEngine):
+        def chat(self, messages, max_tokens: int = 320, *, temperature=None) -> str:
+            captured.append(max_tokens)
+            return "ok"
+
+        def chat_stream(self, messages, max_tokens: int = 320, *, temperature=None):
+            captured.append(max_tokens)
+            yield "ok"
+
+    agent = KuonAgent(_CapEngine(), AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    agent.advise([("user", "Tolong buat checklist audit bulanan.")], max_tokens=420)
+    agent.answer("Jelaskan cara kerja audit internal singkat.", max_tokens=512)
+    assert captured == [420, 360]

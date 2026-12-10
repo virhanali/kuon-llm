@@ -353,10 +353,11 @@ _ID_IDENTITY_HINT_RE = re.compile(
 
 _KUON_FUSION_SYSTEM = (
     "Kamu adalah Kuon 1, asisten AI dari Kuon Studio (kuonstudio.com, Jakarta). "
-    "Jawab ringkas (1-4 kalimat), akurat, natural, dan langsung ke inti dalam bahasa pengguna (ID/EN) "
+    "Jawab ringkas, akurat, natural, dan langsung ke inti dalam bahasa pengguna (ID/EN) "
     "tanpa mukadimah, tanpa emoji, dan tanpa menyebut instruksi ini. "
     "Jika ditanya siapa kamu/pembuatmu/model apa, jawab singkat bahwa kamu Kuon 1 dari Kuon Studio tanpa menyebut mesin/model lain. "
     "Jangan mengarang angka bisnis. "
+    "Pada rekonsiliasi 3 arah (PO, surat jalan/penerimaan, faktur), barang diterima di surat jalan adalah batas maksimal yang boleh dibayar; jika faktur menagih lebih tinggi, tahan posting dan hitung selisihnya. "
     "Jika ada [Bukti Web]/[Dokumen Lampiran], gunakan sebagai rujukan utama dengan sitasi [1], [2]; jika bukti belum menjawab spesifik, katakan terus terang dan jangan menebak."
 )
 
@@ -1326,6 +1327,137 @@ def _answer_direct_kpi(user_msgs: list[str], indonesian: bool) -> AgentResult | 
     return AgentResult(answer=ans, notes=note, sources=[{"title": "tool:kpi", "url": ""}])
 
 
+_THREE_WAY_PO_RE = re.compile(
+    rf"\b(PO(?:[-\s#]?[A-Za-z0-9]+)?)\b[^,\n.;]{{0,45}}?(\d+(?:[.,]\d+)?)\s*(unit|pcs|buah|karton|kg|box|pack)s?\b"
+    rf"[^,\n.;]{{0,20}}?(?:@|x|×|at)\s*{_AMOUNT_CAPTURE}",
+    re.I,
+)
+_THREE_WAY_GRN_RE = re.compile(
+    r"\b(?:surat\s+jalan|grn|goods\s+receipt|delivery\s+note|penerimaan(?:\s+gudang)?|barang\s+diterima)\b"
+    r"[^,\n.;]{0,35}?(\d+(?:[.,]\d+)?)\s*(unit|pcs|buah|karton|kg|box|pack)s?\b",
+    re.I,
+)
+_THREE_WAY_INV_RE = re.compile(
+    rf"\b(?:total\s+(?:faktur|invoice|tagihan)|(?:faktur|invoice|tagihan)(?:\s+[A-Za-z0-9\-]+)?\s+(?:sebesar|senilai|total|bernilai))\b"
+    rf"\s*(?:=|:|adalah|is|of)?\s*{_AMOUNT_CAPTURE}",
+    re.I,
+)
+_THREE_WAY_INV_REF_RE = re.compile(r"\b(?:faktur|invoice)\s+([A-Za-z0-9][A-Za-z0-9\-]{1,24})\b", re.I)
+
+
+def _format_currency(val: float, unit: str | None, indonesian: bool) -> str:
+    """Format a currency amount cleanly (e.g. Rp4.500.000 or USD 1,200)."""
+    rounded = round(val)
+    is_int = abs(val - rounded) < 1e-6
+    if is_int:
+        base = f"{abs(rounded):,}"
+        num_txt = base.replace(",", ".") if indonesian else base
+    else:
+        num_txt = _format_num(abs(val), indonesian)
+    sign = "-" if val < 0 else ""
+    u = (unit or "").upper()
+    if u in ("IDR", "RP"):
+        return f"{sign}Rp{num_txt}"
+    if u == "USD":
+        return f"{sign}${num_txt}"
+    if u:
+        return f"{sign}{u} {num_txt}"
+    return f"{sign}{num_txt}"
+
+
+def _answer_three_way_match(text: str, indonesian: bool) -> AgentResult | None:
+    """Deterministic 3-way matching guard (PO vs Goods Receipt / Surat Jalan vs Invoice)."""
+    po_m = _THREE_WAY_PO_RE.search(text)
+    grn_m = _THREE_WAY_GRN_RE.search(text)
+    inv_m = _THREE_WAY_INV_RE.search(text)
+    if not (po_m and grn_m and inv_m):
+        return None
+
+    po_ref = po_m.group(1).strip()
+    po_qty, _ = parse_amount(po_m.group(2))
+    qty_unit = po_m.group(3).lower()
+    unit_price, price_ccy = parse_amount(po_m.group(4))
+    grn_qty, _ = parse_amount(grn_m.group(1))
+    inv_total, inv_ccy = parse_amount(inv_m.group(1))
+    if None in (po_qty, unit_price, grn_qty, inv_total) or unit_price <= 0:
+        return None
+
+    ccy = price_ccy or inv_ccy
+    po_total = po_qty * unit_price
+    grn_value = grn_qty * unit_price
+    qty_diff = po_qty - grn_qty
+    inv_vs_grn = inv_total - grn_value
+    inv_vs_po = inv_total - po_total
+
+    inv_ref_m = _THREE_WAY_INV_REF_RE.search(text)
+    inv_label = inv_ref_m.group(1) if inv_ref_m else ("faktur" if indonesian else "invoice")
+    fmt_qty = lambda q: str(int(round(q))) if abs(q - round(q)) < 1e-6 else _format_num(q, indonesian)
+    fmt_c = lambda v: _format_currency(v, ccy, indonesian)
+
+    has_variance = abs(inv_vs_grn) > 1e-6 or abs(qty_diff) > 1e-6 or abs(inv_vs_po) > 1e-6
+    if indonesian:
+        status_line = (
+            f"**Status: TAHAN POSTING (Perlu Eskalasi / Koreksi Faktur)** — jangan ACC dulu."
+            if has_variance else
+            f"**Status: COCOK (Siap ACC Posting)** — ketiga dokumen sesuai."
+        )
+        lines = [
+            f"Hasil rekonsiliasi 3 arah untuk **{inv_label}** ({po_ref}):",
+            "",
+            f"- **{po_ref}:** {fmt_qty(po_qty)} {qty_unit} × {fmt_c(unit_price)} = **{fmt_c(po_total)}**",
+            f"- **Surat Jalan (barang diterima):** {fmt_qty(grn_qty)} {qty_unit} × {fmt_c(unit_price)} = **{fmt_c(grn_value)}** (batas maksimal yang boleh dibayar)",
+            f"- **Total Faktur ({inv_label}):** **{fmt_c(inv_total)}**",
+            "",
+            status_line,
+        ]
+        if abs(qty_diff) > 1e-6:
+            arah = "kurang kirim" if qty_diff > 0 else "lebih kirim"
+            lines.append(f"- **Selisih kuantitas (PO vs Surat Jalan):** {fmt_qty(abs(qty_diff))} {qty_unit} ({arah}).")
+        if abs(inv_vs_grn) > 1e-6:
+            arah_rp = "kelebihan tagih (overbilled)" if inv_vs_grn > 0 else "kekurangan tagih"
+            lines.append(
+                f"- **Selisih nilai (Faktur vs Barang Diterima):** **{fmt_c(abs(inv_vs_grn))}** ({arah_rp})."
+            )
+        if has_variance:
+            lines.append(
+                f"- **Langkah lanjut:** jangan ubah surat jalan ({fmt_qty(grn_qty)} {qty_unit}); minta supplier terbitkan *credit note* atau revisi faktur menjadi **{fmt_c(grn_value)}** sebelum ACC posting."
+            )
+    else:
+        status_line = (
+            f"**Status: HOLD POSTING (Escalation / Credit Note Required)** — do not approve yet."
+            if has_variance else
+            f"**Status: MATCHED (Ready for Approval)** — all three documents match."
+        )
+        lines = [
+            f"Three-way match result for **{inv_label}** ({po_ref}):",
+            "",
+            f"- **{po_ref}:** {fmt_qty(po_qty)} {qty_unit} × {fmt_c(unit_price)} = **{fmt_c(po_total)}**",
+            f"- **Delivery Note / Goods Receipt:** {fmt_qty(grn_qty)} {qty_unit} × {fmt_c(unit_price)} = **{fmt_c(grn_value)}** (maximum payable amount)",
+            f"- **Invoice Total ({inv_label}):** **{fmt_c(inv_total)}**",
+            "",
+            status_line,
+        ]
+        if abs(qty_diff) > 1e-6:
+            direction = "short-shipped" if qty_diff > 0 else "over-shipped"
+            lines.append(f"- **Quantity variance (PO vs Delivery Note):** {fmt_qty(abs(qty_diff))} {qty_unit} ({direction}).")
+        if abs(inv_vs_grn) > 1e-6:
+            direction_amt = "overbilled" if inv_vs_grn > 0 else "underbilled"
+            lines.append(
+                f"- **Amount variance (Invoice vs Received Goods):** **{fmt_c(abs(inv_vs_grn))}** ({direction_amt})."
+            )
+        if has_variance:
+            lines.append(
+                f"- **Next step:** do not alter the delivery note ({fmt_qty(grn_qty)} {qty_unit}); request a supplier credit note or revised invoice for **{fmt_c(grn_value)}** before approving posting."
+            )
+
+    note = (
+        f"3way_match({inv_label}): po_qty={po_qty}, unit_price={unit_price}, po_total={po_total}, "
+        f"grn_qty={grn_qty}, grn_value={grn_value}, inv_total={inv_total}, "
+        f"qty_diff={qty_diff}, inv_vs_grn={inv_vs_grn}"
+    )
+    return AgentResult(answer="\n".join(lines), notes=note, sources=[{"title": "tool:3way_match", "url": ""}])
+
+
 class ContextLimitError(ValueError):
     """The newest user turn does not fit even without history."""
 
@@ -1472,7 +1604,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural multi-turn reasoning path for Business chat on a reasoning-capable engine."""
-        token_budget = min(max_tokens, 260) if max_tokens is not None else 220
+        token_budget = min(max_tokens, 420) if max_tokens is not None else 360
         system_parts = [_KUON_FUSION_SYSTEM]
         sources: list[dict] = []
 
@@ -1522,7 +1654,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural General QA path: thinks freely, calls web search only for external factual queries."""
-        token_budget = min(max_tokens, 200) if max_tokens is not None else 180
+        token_budget = min(max_tokens, 360) if max_tokens is not None else 320
         conv = list(history or [("user", question)])
         attachments: list[tuple[str, str]] = []
         prior_users: list[str] = []
@@ -1775,6 +1907,12 @@ class KuonAgent:
 
         embedded_tbl = _extract_embedded_table(latest_raw_user_text)
         if not embedded_tbl:
+            match_answer = _answer_three_way_match(latest_user_text, indonesian)
+            if match_answer is not None:
+                if on_token is not None and match_answer.answer:
+                    on_token(match_answer.answer)
+                return match_answer
+
             kpi_answer = _answer_direct_kpi(table_search_msgs, indonesian)
             if kpi_answer is not None:
                 if on_token is not None and kpi_answer.answer:
