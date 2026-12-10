@@ -479,6 +479,24 @@ def test_excel_style_table_with_date_col_picks_product_label():
     assert any(s.get("title") == "laporan-q4.xlsx" for s in res.sources)
 
 
+def test_summary_request_on_xlsx_attachment_bypasses_llama_in_both_modes():
+    payload = (
+        "[Attachment: laporan.xlsx]\n"
+        "# Sheet: Penjualan\n"
+        "Bulan,Omzet,Transaksi\nJanuari,45000000,1200\nFebruari,48000000,1310\n"
+        "Maret,52000000,1420\n"
+        "[/Attachment]\n\ntolong ringkaskan xlsx ini"
+    )
+    for mode in ("general", "business"):
+        engine = _FakeChatEngine(answer="should not be called")
+        agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+        res = agent.answer(payload) if mode == "general" else agent.advise([("user", payload)])
+        assert engine.calls == [], mode
+        assert "Ringkasan tabel laporan.xlsx" in res.answer
+        assert "Omzet" in res.answer
+        assert any(s.get("title") == "laporan.xlsx" for s in res.sources)
+
+
 def test_large_multi_attachments_stay_within_context_budget():
     captured_msgs: list[list[dict]] = []
 

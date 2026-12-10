@@ -2161,6 +2161,33 @@ class KuonAgent:
                     on_token(kpi_answer.answer)
                 return kpi_answer
 
+        # Explicit summary request on an uploaded attachment: answer with the
+        # grounded extractive/deterministic summary BEFORE the fusion LLM path
+        # when (a) the attachment is a table (any engine), or (b) the engine has
+        # no chat path at all. Sending a multi-thousand-token table to
+        # llama-server just to summarize it makes prefill take minutes on CPU,
+        # trips every upstream timeout, and surfaces as a misleading
+        # "waking up" error. Prose documents on a chat engine keep the fusion
+        # path (isolated in user role) as before.
+        if (
+            attachments
+            and _SUMMARY_REQUEST_RE.search(latest_user_text)
+            and (
+                not getattr(self.engine, "supports_chat", False)
+                or _extract_embedded_table(attachments[-1][1]) is not None
+            )
+        ):
+            att_name, att_body = attachments[-1]
+            summary_indonesian = indonesian or bool(
+                re.search(r"\b(?:ringkas|rangkum|ikhtisar|poin\s+utama|isi\s+utama)\w*", latest_user_text, re.I)
+            )
+            doc_summary = _summarize_attached_document(att_name, att_body, summary_indonesian)
+            if not any(s.get("title") == att_name for s in doc_summary.sources):
+                doc_summary.sources.append({"title": att_name, "url": ""})
+            if on_token is not None and doc_summary.answer:
+                on_token(doc_summary.answer)
+            return doc_summary
+
         # Fusion reasoning engine handles open conversation, strategy, and document analysis natively
         if getattr(self.engine, "supports_chat", False):
             return self._advise_fusion(
@@ -2171,14 +2198,6 @@ class KuonAgent:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-
-        # Explicit summary request on an uploaded attachment (compact Kuon 1 path)
-        if attachments and _SUMMARY_REQUEST_RE.search(latest_user_text):
-            att_name, att_body = attachments[-1]
-            doc_summary = _summarize_attached_document(att_name, att_body, indonesian)
-            if on_token is not None and doc_summary.answer:
-                on_token(doc_summary.answer)
-            return doc_summary
 
         if embedded_tbl:
             try:
