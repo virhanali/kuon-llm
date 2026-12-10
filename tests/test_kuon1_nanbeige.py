@@ -369,3 +369,60 @@ def test_business_recipe_variance_computes_exact_theoretical_and_drift():
     assert "12,36 kg" in res.answer
     assert "+3,64 kg" in res.answer
     assert "surat jalan" not in res.answer.lower()
+
+
+def test_casual_checkins_skip_web_search_and_keep_factual_greetings():
+    from kuon_agent.agent import _needs_web_search_fusion, is_smalltalk
+
+    for greeting in [
+        "halo",
+        "apakabar?",
+        "apa kabar?",
+        "apa kabarnya hari ini?",
+        "halo apa kabar?",
+        "gimana kabarnya?",
+        "gmn kabar?",
+        "lagi apa?",
+        "pagi",
+        "pagi kuon",
+        "tes",
+        "test 123",
+        "how are you?",
+        "what's up?",
+    ]:
+        assert is_smalltalk(greeting), f"expected smalltalk for {greeting!r}"
+        assert not _needs_web_search_fusion(greeting, has_attachments=False), (
+            f"web search should be skipped for {greeting!r}"
+        )
+
+    for factual in [
+        "Siapa presiden Indonesia sekarang?",
+        "halo, siapa presiden Indonesia sekarang?",
+        "pagi ini harga emas berapa?",
+        "apa itu apakabar.co.id?",
+    ]:
+        assert _needs_web_search_fusion(factual, has_attachments=False), (
+            f"web search should run for {factual!r}"
+        )
+
+
+def test_apakabar_does_not_call_web_fn_in_general_mode():
+    web_calls: list[str] = []
+    engine = _FakeChatEngine(answer="Kabar baik! Ada yang bisa saya bantu hari ini?")
+    agent = KuonAgent(
+        engine,
+        AgentConfig(use_rag=False, use_wiki=False, use_web=True, think=False),
+        web_fn=lambda q, n: web_calls.append(q) or [
+            Source(title="Apakabar.co.id", url="https://apakabar.co.id", text="Media berita.")
+        ],
+    )
+    res1 = agent.answer("apakabar?")
+    res2 = agent.answer(
+        "apa kabar?",
+        history=[("user", "halo"), ("assistant", "Halo!"), ("user", "apakabar?"), ("assistant", res1.answer), ("user", "apa kabar?")],
+    )
+    assert web_calls == []
+    assert res1.sources == []
+    assert res2.sources == []
+    assert "definisi kamus" in engine.calls[-1][0]["content"]
+

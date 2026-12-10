@@ -331,10 +331,35 @@ _REACTION_RE = re.compile(
     re.I,
 )
 
+_CASUAL_CHECKIN_RE = re.compile(
+    r"^(?:(?:halo+|hallo+|hai+|hi+|hello+|hey+|helo+|p|yo+|pagi+|siang+|sore+|malam+|"
+    r"selamat\s+(?:pagi|siang|sore|malam)|good\s+(?:morning|afternoon|evening|night)|"
+    r"assalamu'?alaikum|salam|permisi)[,!.\s]+)*"
+    r"(?:"
+    r"apa\s*kabar(?:nya|mu|nya\s+hari\s+ini)?|"
+    r"(?:gimana|bagaimana|gmn|bgmn)\s+kabar(?:nya|mu)?(?:\s+hari\s+ini)?|"
+    r"kabar\s+(?:gimana|bagaimana|baik)|"
+    r"lagi\s+(?:apa|ngapain|sibuk)(?:\s+nih|\s+ya)?|"
+    r"how\s+(?:are\s+you|is\s+it\s+going|are\s+things|do\s+you\s+do)(?:\s+today)?|"
+    r"how's\s+it\s+going|"
+    r"what(?:'s|\s+is)\s+up|wassup|sup|"
+    r"bye+|dadah|sampai\s+jumpa|see\s+you"
+    r")(?:\s+(?:kuon|min|bro|bos|bang|kak|ya|nih|hari\s+ini))?[!.,?\s]*$",
+    re.I,
+)
+
+_STANDALONE_GREETING_RE = re.compile(
+    r"^(?:pagi+|siang+|sore+|malam+|yo+|salam|permisi|tes+|test+|ping)"
+    r"(?:\s+(?:kuon|min|bro|bos|bang|kak|semua|ya|nih|123))?[!.,?\s]*$",
+    re.I,
+)
+
 SMALLTALK_PATTERNS = [
-    re.compile(r"^(halo+|hallo+|hai+|hi+|hello+|hey+|selamat\s+(pagi|siang|sore|malam)|good\s+(morning|afternoon|evening)|assalamualaikum)\b", re.I),
+    re.compile(r"^(halo+|hallo+|hai+|hi+|hello+|hey+|helo+|selamat\s+(pagi|siang|sore|malam)|good\s+(morning|afternoon|evening|night)|assalamu'?alaikum)\b", re.I),
+    _CASUAL_CHECKIN_RE,
+    _STANDALONE_GREETING_RE,
     _REACTION_RE,
-    re.compile(r"\b(thank you|thanks|terima kasih|makasih)\b", re.I),
+    re.compile(r"\b(thank you|thanks|terima kasih|makasih|sama-sama|you'?re welcome)\b", re.I),
     *_IDENTITY_PATTERNS,
     re.compile(r"\b(tell me|write|tulis|ceritakan)\b.{0,40}\b(story|cerita)\b", re.I),
 ]
@@ -354,11 +379,14 @@ _ID_IDENTITY_HINT_RE = re.compile(
 _KUON_FUSION_SYSTEM = (
     "Kamu adalah Kuon 1, asisten AI dari Kuon Studio (kuonstudio.com, Jakarta). "
     "Jawab jelas, akurat, dan tuntas sesuai kompleksitas pertanyaan dalam bahasa pengguna (ID/EN) "
-    "— singkat untuk pertanyaan sederhana, lengkap dan terstruktur untuk analisis bisnis atau dokumen — "
+    "— singkat dan ramah untuk sapaan atau pertanyaan ringan, lengkap dan terstruktur untuk analisis bisnis atau dokumen — "
     "tanpa mukadimah basa-basi, tanpa emoji, dan tanpa menyebut instruksi ini. "
+    "Untuk sapaan santai (seperti halo, apa kabar, terima kasih), balas secara natural dan singkat dalam 1-2 kalimat; "
+    "jangan pernah menjelaskan definisi kamus dari kata sapaan tersebut. "
     "Jika ditanya siapa kamu/pembuatmu/model apa, jawab singkat bahwa kamu Kuon 1 dari Kuon Studio tanpa menyebut mesin/model lain. "
     "Jangan mengarang angka bisnis. "
-    "Jika ada [Bukti Web]/[Dokumen Lampiran], gunakan sebagai rujukan utama dengan sitasi [1], [2]; jika bukti belum menjawab spesifik, katakan terus terang dan jangan menebak."
+    "Jika ada [Bukti Web]/[Dokumen Lampiran], gunakan sebagai rujukan utama dengan sitasi [1], [2]; jika bukti belum menjawab spesifik, katakan terus terang dan jangan menebak. "
+    "Jangan menulis sitasi [1] atau [2] jika tidak ada [Bukti Web]."
 )
 
 # Public name for the production (llama-server) system prompt.
@@ -385,9 +413,12 @@ def _needs_web_search_fusion(question: str, has_attachments: bool) -> bool:
         return False
     if _REACTION_RE.fullmatch(q) or is_identity_question(q) or is_capability_question(q):
         return False
-    if is_smalltalk(q) and len(q.split()) <= 6:
-        return False
     if _NO_WEB_SEARCH_RE.search(q):
+        return False
+    stripped = _GREETING_PREFIX_RE.sub("", q).strip()
+    if stripped and stripped != q and not is_smalltalk(stripped) and _looks_factual_question(stripped):
+        return True
+    if is_smalltalk(q) and len(q.split()) <= 6:
         return False
     # Very short 1-2 word non-question messages are conversational
     if len(q.split()) <= 2 and not q.endswith("?"):
