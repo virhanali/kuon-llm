@@ -1522,7 +1522,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural General QA path: thinks freely, calls web search only for external factual queries."""
-        token_budget = min(max_tokens, 260) if max_tokens is not None else 220
+        token_budget = min(max_tokens, 200) if max_tokens is not None else 180
         conv = list(history or [("user", question)])
         attachments: list[tuple[str, str]] = []
         prior_users: list[str] = []
@@ -1545,18 +1545,20 @@ class KuonAgent:
             )
 
         sources_out: list[dict] = []
-        system_parts = [_KUON_FUSION_SYSTEM]
+        # Keep the system message static across requests so llama-server reuses
+        # its KV cache prefix on every turn (saves ~15-25s prefill on 2 vCPU).
+        user_context_blocks: list[str] = []
         if _needs_web_search_fusion(clean_q, has_attachments=False):
             search_query = _expand_followup_query(clean_q, prior_users[:-1])
             gathered = self._gather(search_query)  # already relevance-filtered
             if gathered:
-                ev = self._format_evidence(gathered[:3])
-                system_parts.append(
-                    "Gunakan HANYA [Bukti Web] di bawah untuk klaim faktual dengan sitasi [1], [2]. "
-                    "Jika bukti belum menjawab pertanyaan secara spesifik, katakan terus terang dan jangan menebak:\n\n"
-                    f"[Bukti Web]\n{ev}"
+                ev = self._format_evidence(gathered[:2], max_chars=180)
+                user_context_blocks.append(
+                    "[Bukti Web — gunakan HANYA ini untuk klaim faktual dengan sitasi [1], [2]; "
+                    "jika belum menjawab spesifik, katakan terus terang:]\n"
+                    f"{ev}"
                 )
-                sources_out = [{"title": s.title, "url": s.url} for s in gathered[:3]]
+                sources_out = [{"title": s.title, "url": s.url} for s in gathered[:2]]
             elif has_temporal_marker(clean_q) or _looks_factual_question(clean_q):
                 # Search ran but nothing relevant came back (or every snippet
                 # was filtered out). Answering from weights here is exactly
@@ -1574,19 +1576,24 @@ class KuonAgent:
                     on_token(msg)
                 return AgentResult(answer=msg, notes="no relevant web evidence", sources=[])
             else:
-                system_parts.append(
-                    "Tidak ada bukti web yang relevan yang ditemukan untuk pertanyaan ini. Jawab "
-                    "hanya bila kamu yakin, dan bila ragu katakan terus terang bahwa kamu tidak tahu."
+                user_context_blocks.append(
+                    "[Catatan: tidak ada bukti web relevan; jawab hanya jika yakin, bila ragu katakan tidak tahu.]"
                 )
         elif self.cfg.use_rag and self.rag is not None and _KUON_STUDIO_TOPIC_RE.search(clean_q):
-            kb_bits = [chunk.text[:600] for _s, chunk in self.rag.search(clean_q, top_k=2)]
+            kb_bits = [chunk.text[:400] for _s, chunk in self.rag.search(clean_q, top_k=2)]
             if kb_bits:
-                system_parts.append("Info resmi Kuon Studio:\n" + "\n\n".join(kb_bits))
+                user_context_blocks.append("[Info resmi Kuon Studio]\n" + "\n\n".join(kb_bits))
 
-        chat_msgs: list[dict] = [{"role": "system", "content": "\n\n".join(system_parts)}]
+        chat_msgs: list[dict] = [{"role": "system", "content": _KUON_FUSION_SYSTEM}]
         for role, content in conv[-10:]:
             if role in ("user", "assistant"):
                 chat_msgs.append({"role": role, "content": content[:1200]})
+        if user_context_blocks:
+            ctx_prefix = "\n\n".join(user_context_blocks) + "\n\nPertanyaan: "
+            if len(chat_msgs) > 1 and chat_msgs[-1]["role"] == "user":
+                chat_msgs[-1]["content"] = ctx_prefix + chat_msgs[-1]["content"]
+            else:
+                chat_msgs.append({"role": "user", "content": ctx_prefix + clean_q})
 
         answer, streamed = self._chat_complete(
             chat_msgs,
