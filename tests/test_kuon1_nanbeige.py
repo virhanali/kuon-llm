@@ -348,6 +348,24 @@ def test_fusion_token_budgets_allow_complete_business_answers():
             yield "ok"
 
     agent = KuonAgent(_CapEngine(), AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
-    agent.advise([("user", "Tolong buat checklist audit bulanan.")], max_tokens=420)
-    agent.answer("Jelaskan cara kerja audit internal singkat.", max_tokens=512)
-    assert captured == [420, 360]
+    agent.advise([("user", "Tolong buat checklist audit bulanan.")], max_tokens=2048)
+    agent.answer("Jelaskan cara kerja audit internal singkat.", max_tokens=2048)
+    assert captured == [2048, 2048]
+
+
+def test_business_recipe_variance_computes_exact_theoretical_and_drift():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    prompt = (
+        "Nasi Ayam Geprek terjual 412 porsi minggu ini. Resep: nasi 150g, ayam 120g, sambal 30g. "
+        "Stok berkurang: nasi 68kg, ayam 55kg, cabai 16kg. Tolong hitung pemakaian teoretis dan selisih per bahan."
+    )
+    res = agent.advise([("user", prompt)])
+    assert engine.calls == []
+    assert "61,8 kg" in res.answer
+    assert "+6,2 kg" in res.answer
+    assert "49,44 kg" in res.answer
+    assert "+5,56 kg" in res.answer
+    assert "12,36 kg" in res.answer
+    assert "+3,64 kg" in res.answer
+    assert "surat jalan" not in res.answer.lower()

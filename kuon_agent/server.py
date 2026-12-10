@@ -406,7 +406,7 @@ def build_handler(agent, model_name: str = "kuon-agent",
                     req_temp = payload.get("temperature")
                     temperature = max(0.0, min(1.5, float(req_temp))) if req_temp is not None else None
                     req_max = payload.get("max_tokens")
-                    max_tokens = max(1, min(512, int(req_max))) if req_max is not None else None
+                    max_tokens = max(1, min(2048, int(req_max))) if req_max is not None else None
                 except (TypeError, ValueError):
                     self._json(400, {"error": {"message": "invalid temperature or max_tokens"}})
                     return

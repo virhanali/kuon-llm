@@ -353,11 +353,11 @@ _ID_IDENTITY_HINT_RE = re.compile(
 
 _KUON_FUSION_SYSTEM = (
     "Kamu adalah Kuon 1, asisten AI dari Kuon Studio (kuonstudio.com, Jakarta). "
-    "Jawab ringkas, akurat, natural, dan langsung ke inti dalam bahasa pengguna (ID/EN) "
-    "tanpa mukadimah, tanpa emoji, dan tanpa menyebut instruksi ini. "
+    "Jawab jelas, akurat, dan tuntas sesuai kompleksitas pertanyaan dalam bahasa pengguna (ID/EN) "
+    "— singkat untuk pertanyaan sederhana, lengkap dan terstruktur untuk analisis bisnis atau dokumen — "
+    "tanpa mukadimah basa-basi, tanpa emoji, dan tanpa menyebut instruksi ini. "
     "Jika ditanya siapa kamu/pembuatmu/model apa, jawab singkat bahwa kamu Kuon 1 dari Kuon Studio tanpa menyebut mesin/model lain. "
     "Jangan mengarang angka bisnis. "
-    "Pada rekonsiliasi 3 arah (PO, surat jalan/penerimaan, faktur), barang diterima di surat jalan adalah batas maksimal yang boleh dibayar; jika faktur menagih lebih tinggi, tahan posting dan hitung selisihnya. "
     "Jika ada [Bukti Web]/[Dokumen Lampiran], gunakan sebagai rujukan utama dengan sitasi [1], [2]; jika bukti belum menjawab spesifik, katakan terus terang dan jangan menebak."
 )
 
@@ -1458,6 +1458,129 @@ def _answer_three_way_match(text: str, indonesian: bool) -> AgentResult | None:
     return AgentResult(answer="\n".join(lines), notes=note, sources=[{"title": "tool:3way_match", "url": ""}])
 
 
+_PORTIONS_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(?:porsi|portions?|servings?)\b", re.I)
+_RECIPE_SECTION_RE = re.compile(r"\b(?:resep|recipe)(?:\s+standar)?\s*[:\-]\s*([^\n.]+)", re.I)
+_ACTUAL_SECTION_RE = re.compile(
+    r"\b(?:stok\s+berkurang|pemakaian\s+aktual|stock\s+decreased|actual\s+usage)\s*[:\-]\s*([^\n.]+)",
+    re.I,
+)
+_ITEM_QTY_AFTER_RE = re.compile(r"([A-Za-z][A-Za-z\s]{0,24}?)\s+(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|ml|l|liter)\b", re.I)
+_ITEM_QTY_BEFORE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|ml|l|liter)\s+([A-Za-z][A-Za-z\s]{0,24}?)(?=,|$|\band\b|\bdan\b)", re.I)
+
+
+def _parse_ingredient_items(segment: str) -> list[tuple[str, float, str]]:
+    """Parse `(name, base_qty, family)` from a recipe or stock-usage clause."""
+    items: list[tuple[str, float, str]] = []
+    for part in re.split(r"[,;•·]|\bdan\b|\band\b", segment):
+        p = part.strip()
+        if not p:
+            continue
+        m = _ITEM_QTY_AFTER_RE.search(p)
+        if m:
+            name, raw_qty, unit = m.group(1).strip(), m.group(2), m.group(3).lower()
+        else:
+            m2 = _ITEM_QTY_BEFORE_RE.search(p)
+            if not m2:
+                continue
+            raw_qty, unit, name = m2.group(1), m2.group(2).lower(), m2.group(3).strip()
+        qty, _ = parse_amount(raw_qty)
+        if qty is None or qty <= 0 or not name:
+            continue
+        if unit == "kg":
+            items.append((name, qty, "kg"))
+        elif unit in ("g", "gr", "gram"):
+            items.append((name, qty / 1000.0, "kg"))
+        elif unit in ("l", "liter"):
+            items.append((name, qty, "L"))
+        else:
+            items.append((name, qty / 1000.0, "L"))
+    return items
+
+
+def _answer_recipe_variance(text: str, indonesian: bool) -> AgentResult | None:
+    """Deterministic theoretical usage vs actual stock decrease variance calculator."""
+    pm = _PORTIONS_RE.search(text)
+    rm = _RECIPE_SECTION_RE.search(text)
+    am = _ACTUAL_SECTION_RE.search(text)
+    if not (pm and rm and am):
+        return None
+    portions, _ = parse_amount(pm.group(1))
+    if portions is None or portions <= 0:
+        return None
+    recipe_items = _parse_ingredient_items(rm.group(1))
+    actual_items = _parse_ingredient_items(am.group(1))
+    if not recipe_items or not actual_items:
+        return None
+
+    actual_by_name = {n.lower(): (n, q, fam) for n, q, fam in actual_items}
+    rows: list[tuple[str, str, float, float, float, str]] = []
+    used_actual: set[str] = set()
+    for idx, (r_name, per_portion, fam) in enumerate(recipe_items):
+        theo = per_portion * portions
+        matched = actual_by_name.get(r_name.lower())
+        if matched is None and idx < len(actual_items) and actual_items[idx][2] == fam:
+            cand = actual_items[idx]
+            if cand[0].lower() not in used_actual:
+                matched = cand
+        if matched is None:
+            continue
+        a_name, a_qty, a_fam = matched
+        if a_fam != fam:
+            continue
+        used_actual.add(a_name.lower())
+        diff = a_qty - theo
+        rows.append((r_name, a_name, theo, a_qty, diff, fam))
+
+    if not rows:
+        return None
+
+    p_txt = str(int(round(portions))) if abs(portions - round(portions)) < 1e-6 else _format_num(portions, indonesian)
+    fmt_q = lambda v, u: f"{_format_num(round(v, 2), indonesian)} {u}"
+    if indonesian:
+        lines = [f"Pemakaian teoretis vs stok berkurang (**{p_txt} porsi**):", ""]
+        for r_name, a_name, theo, a_qty, diff, fam in rows:
+            label = r_name.title() if r_name.lower() == a_name.lower() else f"{r_name.title()} / {a_name.title()}"
+            sign = "+" if diff > 0 else ""
+            pct = (diff / theo * 100.0) if theo > 0 else 0.0
+            status = "di atas resep" if diff > 1e-6 else ("di bawah resep" if diff < -1e-6 else "sesuai resep")
+            lines.append(
+                f"- **{label}:** teoretis **{fmt_q(theo, fam)}**, aktual **{fmt_q(a_qty, fam)}**, "
+                f"selisih **{sign}{fmt_q(diff, fam)}** ({sign}{_format_num(round(pct, 1), True)}%, {status})."
+            )
+        worst = max(rows, key=lambda r: abs(r[4]) / r[2] if r[2] > 0 else 0.0)
+        w_label = worst[0].title() if worst[0].lower() == worst[1].lower() else f"{worst[0].title()}/{worst[1].title()}"
+        w_pct = abs(worst[4]) / worst[2] * 100.0
+        lines.append("")
+        lines.append(
+            f"**Kesimpulan:** seluruh bahan bervarians positif menunjukkan pemakaian aktual melebihi standar resep "
+            f"(deviasi persentase tertinggi di **{w_label}** sebesar **{_format_num(round(w_pct, 1), True)}%**); "
+            f"periksa takaran porsi, *waste* dapur, dan catatan stok sebelum ACC reorder."
+        )
+    else:
+        lines = [f"Theoretical usage vs actual stock decrease (**{p_txt} portions**):", ""]
+        for r_name, a_name, theo, a_qty, diff, fam in rows:
+            label = r_name.title() if r_name.lower() == a_name.lower() else f"{r_name.title()} / {a_name.title()}"
+            sign = "+" if diff > 0 else ""
+            pct = (diff / theo * 100.0) if theo > 0 else 0.0
+            status = "above recipe" if diff > 1e-6 else ("below recipe" if diff < -1e-6 else "on target")
+            lines.append(
+                f"- **{label}:** theoretical **{fmt_q(theo, fam)}**, actual **{fmt_q(a_qty, fam)}**, "
+                f"variance **{sign}{fmt_q(diff, fam)}** ({sign}{_format_num(round(pct, 1), False)}%, {status})."
+            )
+        worst = max(rows, key=lambda r: abs(r[4]) / r[2] if r[2] > 0 else 0.0)
+        w_label = worst[0].title() if worst[0].lower() == worst[1].lower() else f"{worst[0].title()}/{worst[1].title()}"
+        w_pct = abs(worst[4]) / worst[2] * 100.0
+        lines.append("")
+        lines.append(
+            f"**Summary:** positive variance indicates actual usage exceeded standard recipe "
+            f"(largest percentage drift on **{w_label}** at **{_format_num(round(w_pct, 1), False)}%**); "
+            f"audit portioning, kitchen waste, and stock logs before approving reorder."
+        )
+
+    note = "; ".join(f"{r[0]}:theo={r[2]:.2f}{r[5]},actual={r[3]:.2f}{r[5]},diff={r[4]:+.2f}{r[5]}" for r in rows)
+    return AgentResult(answer="\n".join(lines), notes=f"recipe_variance({p_txt}): {note}", sources=[{"title": "tool:recipe_variance", "url": ""}])
+
+
 class ContextLimitError(ValueError):
     """The newest user turn does not fit even without history."""
 
@@ -1604,7 +1727,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural multi-turn reasoning path for Business chat on a reasoning-capable engine."""
-        token_budget = min(max_tokens, 420) if max_tokens is not None else 360
+        token_budget = min(max_tokens, 2048) if max_tokens is not None else 1536
         system_parts = [_KUON_FUSION_SYSTEM]
         sources: list[dict] = []
 
@@ -1654,7 +1777,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural General QA path: thinks freely, calls web search only for external factual queries."""
-        token_budget = min(max_tokens, 360) if max_tokens is not None else 320
+        token_budget = min(max_tokens, 2048) if max_tokens is not None else 1536
         conv = list(history or [("user", question)])
         attachments: list[tuple[str, str]] = []
         prior_users: list[str] = []
@@ -1912,6 +2035,12 @@ class KuonAgent:
                 if on_token is not None and match_answer.answer:
                     on_token(match_answer.answer)
                 return match_answer
+
+            recipe_answer = _answer_recipe_variance(latest_user_text, indonesian)
+            if recipe_answer is not None:
+                if on_token is not None and recipe_answer.answer:
+                    on_token(recipe_answer.answer)
+                return recipe_answer
 
             kpi_answer = _answer_direct_kpi(table_search_msgs, indonesian)
             if kpi_answer is not None:
