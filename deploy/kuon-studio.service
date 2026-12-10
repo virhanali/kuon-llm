@@ -1,23 +1,25 @@
 [Unit]
-Description=Kuon Studio (agent + OpenAI-compatible API)
-After=network-online.target ollama.service
-Wants=network-online.target
+Description=Kuon Studio (Kuon 1 agent + OpenAI-compatible API, llama-server engine)
+After=network-online.target kuon-llama.service
+Wants=network-online.target kuon-llama.service
 
 [Service]
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/kuon-llm
-Environment=KUON_ENGINE=ollama
-Environment=OLLAMA_MODEL=qwen2.5:3b
-Environment=OLLAMA_HOST=http://127.0.0.1:11434
-# Bearer auth for /v1/* (KUON_API_KEY=...). Keep it out of this file.
+Environment=KUON_ENGINE=llama-server
+Environment=KUON_LLAMA_SERVER=http://127.0.0.1:8081
+Environment=KUON_LLAMA_MODEL=kuon-1
+Environment=KUON_TEMPERATURE=0.3
+# Bearer auth for /v1/* (KUON_API_KEY=...). Optional EXA_API_KEY may live
+# here too; without it web search uses DuckDuckGo + Wikipedia. Keep both
+# out of this unit file.
 EnvironmentFile=-/etc/kuon/kuon-api.env
-# optional local RAG index:
-# Environment=KUON_RAG=/home/ubuntu/notes
-ExecStart=/home/ubuntu/kuon-llm/venv/bin/python -m kuon_agent.server --engine ollama --bind 127.0.0.1 --port 8000
+ExecStart=/home/ubuntu/kuon-llm/venv/bin/python -m kuon_agent.server --engine llama-server --llama-url http://127.0.0.1:8081 --bind 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3
-MemoryMax=2G
+# The agent itself is stdlib-only and tiny; llama-server carries the model.
+MemoryMax=1200M
 
 [Install]
 WantedBy=multi-user.target

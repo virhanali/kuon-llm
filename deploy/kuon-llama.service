@@ -1,0 +1,24 @@
+[Unit]
+Description=Kuon 1 llama-server (Nanbeige4.3-3B GGUF Q4_K_M)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/kuon-llm
+# Model: place the Q4_K_M GGUF at this path (see deploy/setup-vps.sh).
+# Built for the target VPS itself (AMD EPYC, AVX2) with GGML_NATIVE=ON.
+ExecStart=/usr/local/bin/llama-server \
+    -m /home/ubuntu/kuon-llm/models/Nanbeige4.3-3B-Q4_K_M.gguf \
+    --alias kuon-1 \
+    --host 127.0.0.1 --port 8081 \
+    -t 2 -c 4096 -ctk q8_0 -ctv q8_0 --cache-ram 256 --parallel 1 --jinja \
+    --reasoning off --no-reasoning-preserve
+Restart=always
+RestartSec=3
+# 2 vCPU / 7.5 GiB VPS budget: weights (~1.9 GiB) + KV/prompt cache.
+MemoryMax=4500M
+
+[Install]
+WantedBy=multi-user.target

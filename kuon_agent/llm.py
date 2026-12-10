@@ -2,10 +2,13 @@
 
 All engines implement a single method: `complete(prompt) -> str`.
 
-- MockEngine      deterministic, for tests and dry runs (no model needed)
-- KuonEngine      a trained Kuon checkpoint via the kuon package (torch)
-- OllamaEngine    a local model served by Ollama (e.g. qwen2.5-coder:7b)
-- LlamaCppEngine  a GGUF file via the llama-cli binary
+- MockEngine          deterministic, for tests and dry runs (no model needed)
+- OpenAICompatEngine  llama-server (production Kuon 1: Nanbeige4.3-3B GGUF
+                      via /v1/chat/completions), also vLLM/Modal/RunPod
+- OllamaEngine        a local model served by Ollama (e.g. qwen2.5-coder:7b)
+- LlamaCppEngine      a GGUF file via the llama-cli binary
+- KuonEngine          legacy: a trained Kuon checkpoint via the kuon package
+                      (torch); kept for tests/research, not the VPS path
 
 Swapping engines changes quality; the agent loop stays identical.
 """
@@ -17,6 +20,17 @@ import subprocess
 import urllib.request
 from pathlib import Path
 from typing import Protocol
+
+from kuon_agent.text import ThinkStripper, strip_thinking
+
+# Re-exported for callers that already import the helpers from here.
+strip_think_blocks = strip_thinking
+
+__all__ = [
+    "Engine", "MockEngine", "KuonEngine", "OllamaEngine", "LlamaCppEngine",
+    "OpenAICompatEngine", "PlannerExecutorRouter",
+    "ThinkStripper", "strip_thinking", "strip_think_blocks",
+]
 
 
 class Engine(Protocol):
@@ -171,7 +185,7 @@ class OllamaEngine:
         req = urllib.request.Request(self.host + "/api/generate", data=payload,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=300) as response:
-            return json.loads(response.read()).get("response", "").strip()
+            return strip_thinking(json.loads(response.read()).get("response", ""))
 
 
 class LlamaCppEngine:
@@ -189,27 +203,37 @@ class LlamaCppEngine:
             "--no-display-prompt",
         ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        return result.stdout.strip()
+        return strip_thinking(result.stdout)
 
 
 class OpenAICompatEngine:
-    """HTTP client for llama-server / vLLM / Modal / RunPod (OpenAI-compatible /v1/chat/completions)."""
+    """HTTP client for llama-server / vLLM / Modal / RunPod (OpenAI-compatible /v1/chat/completions).
 
-    name = "kuon-1.1"
+    Production Kuon 1 on the VPS is Nanbeige4.3-3B (GGUF Q4_K_M) served by
+    llama-server on 127.0.0.1:8081 under the public alias ``kuon-1``.
+    Defaults suit a 2 vCPU / 7.5 GiB box: 4096 context, no thinking mode
+    (verbose reasoning tokens are the slow path on CPU), 180s timeout.
+    Any ``<think>`` block that still slips through is stripped here, in
+    both plain and SSE streaming responses; a separate ``reasoning_content``
+    field, when a server sends one, is never returned as the answer.
+    """
+
+    name = "kuon-1"
     supports_chat = True
 
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8081",
         *,
-        model: str = "kuon-1.1",
+        model: str = "kuon-1",
         api_key: str | None = None,
-        n_ctx: int = 8192,
-        temperature: float = 0.4,
+        n_ctx: int = 4096,
+        temperature: float = 0.3,
         quant_mode: str = "q4_k_m",
         enable_thinking: bool = False,
         reasoning_effort: str | None = None,
-        timeout: int = 240,
+        timeout: int = 180,
+        stop_tokens: tuple[str, ...] | None = ("<|im_end|>",),
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -220,6 +244,7 @@ class OpenAICompatEngine:
         self.enable_thinking = enable_thinking
         self.reasoning_effort = reasoning_effort
         self.timeout = max(1, int(timeout))
+        self.stop_tokens = list(stop_tokens) if stop_tokens else []
 
     def _completions_url(self) -> str:
         if self.base_url.endswith("/v1"):
@@ -256,6 +281,8 @@ class OpenAICompatEngine:
             "top_p": 0.9,
             "stream": stream,
         }
+        if self.stop_tokens:
+            body["stop"] = list(self.stop_tokens)
         if effort:
             body["reasoning_effort"] = effort
         else:
@@ -289,7 +316,7 @@ class OpenAICompatEngine:
         if not choices:
             return ""
         msg = choices[0].get("message") or {}
-        return str(msg.get("content") or "").strip()
+        return strip_thinking(_content_text(msg.get("content")))
 
     def chat_stream(
         self,
@@ -312,12 +339,17 @@ class OpenAICompatEngine:
             ),
             headers=self._headers(),
         )
+        stripper = ThinkStripper()
         with urllib.request.urlopen(req, timeout=self.timeout) as response:
             for raw_line in response:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data: "):
+                line = (
+                    raw_line.decode("utf-8", errors="replace").strip()
+                    if isinstance(raw_line, (bytes, bytearray))
+                    else str(raw_line).strip()
+                )
+                if not line.startswith("data:"):
                     continue
-                chunk_str = line[6:].strip()
+                chunk_str = line[5:].strip()
                 if not chunk_str or chunk_str == "[DONE]":
                     break
                 try:
@@ -328,15 +360,31 @@ class OpenAICompatEngine:
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
-                piece = delta.get("content")
+                # A separate reasoning_content delta is thinking, not answer text.
+                piece = _content_text(delta.get("content"))
                 if piece:
-                    yield str(piece)
+                    visible = stripper.feed(piece)
+                    if visible:
+                        yield visible
+        tail = stripper.finish()
+        if tail:
+            yield tail
 
     def complete(self, prompt: str, max_tokens: int = 320, *, temperature: float | None = None) -> str:
         return self.chat([{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature)
 
     def complete_stream(self, prompt: str, max_tokens: int = 320, *, temperature: float | None = None):
         return self.chat_stream([{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature)
+
+
+def _content_text(content) -> str:
+    """Flatten OpenAI content (string or text-parts list) to plain text."""
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    return str(content or "")
 
 
 class PlannerExecutorRouter:
@@ -364,14 +412,15 @@ class PlannerExecutorRouter:
         if hasattr(engine, "chat"):
             effort = getattr(engine, "reasoning_effort", None) or ("xhigh" if heavy else None)
             try:
-                return engine.chat(
+                return strip_thinking(engine.chat(
                     messages,
                     max_tokens=max_tokens,
                     temperature=temperature,
                     enable_thinking=heavy,
                     reasoning_effort=effort,
-                )
+                ))
             except TypeError:
-                return engine.chat(messages, max_tokens=max_tokens, temperature=temperature)
+                return strip_thinking(
+                    engine.chat(messages, max_tokens=max_tokens, temperature=temperature))
         prompt = "\n\n".join(f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages)
-        return engine.complete(prompt, max_tokens=max_tokens)
+        return strip_thinking(engine.complete(prompt, max_tokens=max_tokens))

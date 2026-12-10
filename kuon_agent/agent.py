@@ -14,9 +14,17 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from kuon.chat import format_prompt
 from kuon_agent.rag import BM25Index
-from kuon_agent.search import Source, web_search, wikipedia_search
+from kuon_agent.search import (
+    Source,
+    filter_relevant_sources,
+    has_temporal_marker,
+    rank_sources,
+    relevant_excerpt,
+    web_search,
+    wikipedia_search,
+)
+from kuon_agent.text import ThinkStripper, format_prompt, strip_thinking
 from kuon_agent.tools import (
     FactLedger,
     business_kpi,
@@ -295,7 +303,7 @@ _IDENTITY_PATTERNS = [
     re.compile(
         r"\b(dasarnya model apa|pakai model apa|pake model apa|berbasis (?:model |llm )?apa|model dasarmu|"
         r"what (?:base )?(?:model|llm|ai) are you|which (?:base )?(?:model|llm|ai) are you|"
-        r"built on|based on (?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral))\b",
+        r"built on|based on (?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral|nanbeige))\b",
         re.I,
     ),
     re.compile(
@@ -308,12 +316,12 @@ _IDENTITY_PATTERNS = [
     ),
     re.compile(
         r"\b(?:apakah\s+)?(?:kamu|anda|kau|lu|lo|kuon)\s+(?:itu\s+)?(?:pakai|pake|berbasis|dari|adalah|turunan)?\s*"
-        r"(?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral)\b",
+        r"(?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral|nanbeige)\b",
         re.I,
     ),
     re.compile(
         r"\bare\s+you\s+(?:a\s+)?(?:based\s+on\s+|built\s+on\s+|powered\s+by\s+|using\s+)?"
-        r"(?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral)\b",
+        r"(?:gpt|chatgpt|openai|claude|anthropic|gemma|gemini|llama|qwen|deepseek|mistral|nanbeige)\b",
         re.I,
     ),
 ]
@@ -344,26 +352,16 @@ _ID_IDENTITY_HINT_RE = re.compile(
 
 
 _KUON_FUSION_SYSTEM = (
-    "Kamu adalah Kuon AI, asisten AI self-hosted yang ditenagai model Kuon 1, dikembangkan dan "
-    "dioperasikan oleh Kuon Studio (kuonstudio.com, Jakarta).\n"
-    "Panduan utama:\n"
-    "- Jawab dengan cerdas, luwes, jujur, dan langsung ke inti menggunakan bahasa pengguna "
-    "(Indonesia atau Inggris; ikuti gaya santai atau formalnya).\n"
-    "- Kamu bisa membantu berbagai topik: strategi bisnis, operasional, pemasaran, penulisan draf, "
-    "analisis serta ringkasan dokumen, teknologi, dan percakapan sehari-hari.\n"
-    "- Jangan pernah mengarang angka bisnis (omzet, laba, margin, trafik, biaya) yang tidak disebutkan "
-    "pengguna atau dokumen. Jika angka belum ada, tetap berikan sudut pandang atau langkah praktis yang "
-    "berguna, lalu tanyakan data spesifik yang dibutuhkan.\n"
-    "- Aturan identitas ketat: jika ditanya siapa kamu, model LLM apa yang kamu pakai, siapa pengembangmu, "
-    "atau bagaimana kamu dibuat, jawab singkat dan percaya diri bahwa kamu adalah Kuon AI yang ditenagai "
-    "model Kuon 1 buatan Kuon Studio (kuonstudio.com, Jakarta) untuk operasional dan analisis bisnis "
-    "self-hosted. Jangan pernah menyebut nama vendor atau model lain (seperti Google, Gemma, OpenAI, GPT, "
-    "Claude, Llama, Qwen, DeepSeek) dan jangan membahas detail teknis dapur seperti 'fusion', 'fine-tuning', "
-    "'integrasi pihak ketiga', atau 'tidak dibuat dari nol'; cukup sampaikan bahwa detail arsitektur "
-    "internal bersifat tertutup.\n"
-    "- Jika diberikan [Dokumen Lampiran] atau [Bukti Web], jadikan itu rujukan utama. Untuk [Bukti Web], "
-    "sertakan sitasi [1], [2] secara alami."
+    "Kamu adalah Kuon 1, asisten AI dari Kuon Studio (kuonstudio.com, Jakarta). "
+    "Jawab ringkas (1-4 kalimat), akurat, natural, dan langsung ke inti dalam bahasa pengguna (ID/EN) "
+    "tanpa mukadimah, tanpa emoji, dan tanpa menyebut instruksi ini. "
+    "Jika ditanya siapa kamu/pembuatmu/model apa, jawab singkat bahwa kamu Kuon 1 dari Kuon Studio tanpa menyebut mesin/model lain. "
+    "Jangan mengarang angka bisnis. "
+    "Jika ada [Bukti Web]/[Dokumen Lampiran], gunakan sebagai rujukan utama dengan sitasi [1], [2]; jika bukti belum menjawab spesifik, katakan terus terang dan jangan menebak."
 )
+
+# Public name for the production (llama-server) system prompt.
+KUON1_SYSTEM_PROMPT = _KUON_FUSION_SYSTEM
 
 _KUON_STUDIO_TOPIC_RE = re.compile(
     r"\b(?:kuon\s*studio|selisik|cadence|pilot\s+2\s+minggu|layanan\s+kuon|harga\s+kuon|kontak\s+kuon|whatsapp\s+kuon)\b",
@@ -394,6 +392,17 @@ def _needs_web_search_fusion(question: str, has_attachments: bool) -> bool:
     if len(q.split()) <= 2 and not q.endswith("?"):
         return False
     return True
+
+
+def _looks_factual_question(question: str) -> bool:
+    """True when the text is shaped like a factual who/what/when question."""
+    q = (question or "").strip()
+    return bool(
+        re.match(
+            r"^(who|what|where|when|why|how|which|siapa|apa|kapan|dimana|di mana|berapa|mengapa|kenapa)\b",
+            q, re.I)
+        or q.endswith("?")
+    )
 
 
 def _clean_source_label(source: str) -> str:
@@ -579,7 +588,7 @@ def is_capability_question(question: str) -> bool:
 def _capability_answer(indonesian: bool) -> AgentResult:
     if indonesian:
         text = (
-            "Saya Kuon 1, model bahasa 295,8 juta parameter yang dilatih dari nol. Hal yang bisa saya bantu:\n"
+            "Saya Kuon 1, asisten AI dari Kuon Studio. Hal yang bisa saya bantu:\n"
             "- Cek tabel penjualan (CSV, TSV, atau Markdown) dan hitung total, rata-rata, tertinggi/terendah, porsi persen, serta perubahan antar periode dengan rumus pasti.\n"
             "- Hitung KPI bisnis seperti gross margin, net margin, titik impas (break-even), AOV, conversion rate, dan ROI.\n"
             "- Ringkas serta jawab pertanyaan spesifik dari file lampiran (.md, .txt, .csv, .tsv, .json).\n"
@@ -588,7 +597,7 @@ def _capability_answer(indonesian: bool) -> AgentResult:
         )
     else:
         text = (
-            "I am Kuon 1, a 295.8M-parameter language model trained from scratch. Here is what I can help with:\n"
+            "I am Kuon 1, an AI assistant from Kuon Studio. Here is what I can help with:\n"
             "- Read sales tables (CSV, TSV, or Markdown) and compute totals, averages, min/max, percentage shares, and period-over-period changes with exact formulas.\n"
             "- Calculate business KPIs including gross margin, net margin, break-even units, AOV, conversion rate, and ROI.\n"
             "- Summarize and answer specific questions from attached files (.md, .txt, .csv, .tsv, .json).\n"
@@ -1335,47 +1344,80 @@ class KuonAgent:
     # ------------------------------------------------------------ evidence
 
     def _gather(self, question: str) -> list[Source]:
-        gathered: list[Source] = []
+        """Collect RAG hits plus relevance-filtered, relevance-ranked web/wiki hits.
+
+        Web/wiki snippets that never mention the asked-about focus terms are
+        dropped here, before any of them reach the model — that is the fix
+        for confidently answering with an irrelevant entity (for example a
+        bank) when the question asked who holds an office. RAG hits are
+        local documents the user configured, so they are kept as ranked by
+        the index and are not subject to the web relevance filter.
+        """
+        rag_sources: list[Source] = []
         if self.cfg.use_rag and self.rag is not None:
             for _score, chunk in self.rag.search(question, top_k=self.cfg.top_k_rag):
-                gathered.append(Source(title=_clean_source_label(chunk.source), url="", text=chunk.text))
+                rag_sources.append(Source(title=_clean_source_label(chunk.source), url="", text=chunk.text))
+
+        web_sources: list[Source] = []
         if self.cfg.use_web:
-            gathered.extend(self._web(question, self.cfg.max_sources))
-        if self.cfg.use_wiki:
+            web_sources = list(self._web(question, self.cfg.max_sources))
+
+        wiki_sources: list[Source] = []
+        # Skip the extra Wikipedia round-trips when web search already
+        # returned at least two relevant snippets (saves seconds on a VPS).
+        if self.cfg.use_wiki and len(filter_relevant_sources(question, web_sources)) < 2:
+            wiki_limit = min(2, self.cfg.max_sources)
             is_id = bool(_ID_WORDS.search(question))
             if is_id:
                 try:
-                    id_hits = self._wiki(question, self.cfg.max_sources, lang="id")
-                    gathered.extend(id_hits)
+                    id_hits = self._wiki(question, wiki_limit, lang="id")
+                    wiki_sources.extend(id_hits)
                     if not id_hits:
-                        gathered.extend(self._wiki(question, self.cfg.max_sources, lang="en"))
+                        wiki_sources.extend(self._wiki(question, wiki_limit, lang="en"))
                 except TypeError:
-                    gathered.extend(self._wiki(question, self.cfg.max_sources))
+                    wiki_sources.extend(self._wiki(question, wiki_limit))
             else:
-                gathered.extend(self._wiki(question, self.cfg.max_sources))
-        if self.cfg.fallback_web and not gathered:
-            gathered.extend(self._web(question, self.cfg.max_sources))
+                wiki_sources.extend(self._wiki(question, wiki_limit))
 
-        # dedupe by url/title prefix, trim, cap
+        if self.cfg.fallback_web and not rag_sources and not web_sources and not wiki_sources and not self.cfg.use_web:
+            web_sources = list(self._web(question, self.cfg.max_sources))
+
+        # Dedupe by url/title prefix (first occurrence wins: web before wiki).
         seen: set[str] = set()
-        unique: list[Source] = []
-        for source in gathered:
+        deduped: list[Source] = []
+        for source in [*web_sources, *wiki_sources]:
             key = source.url or source.title[:80]
             if key in seen:
                 continue
             seen.add(key)
-            unique.append(Source(title=source.title, url=source.url,
-                                 text=source.text[:self.cfg.max_source_chars]))
-        return unique[:self.cfg.max_sources]
+            deduped.append(source)
+
+        ranked = rank_sources(question, filter_relevant_sources(question, deduped))
+        web_wiki = [
+            Source(
+                title=s.title,
+                url=s.url,
+                text=relevant_excerpt(s.text, question, max_chars=self.cfg.max_source_chars),
+            )
+            for s in ranked
+        ]
+        rag_trimmed = [
+            Source(title=s.title, url=s.url, text=s.text[:self.cfg.max_source_chars])
+            for s in rag_sources
+        ]
+        return [*rag_trimmed, *web_wiki][: self.cfg.max_sources]
 
     @staticmethod
-    def _format_evidence(sources: list[Source]) -> str:
+    def _format_evidence(sources: list[Source], max_chars: int = 320) -> str:
         blocks = []
         for i, source in enumerate(sources, start=1):
             header = f"[{i}] {source.title}"
             if source.url:
                 header += f" ({source.url})"
-            blocks.append(f"{header}\n{source.text}")
+            snippet = (source.text or "").strip()
+            if max_chars and len(snippet) > max_chars:
+                snippet = snippet[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
+            blocks.append(f"{header}\n{snippet}")
         return "\n\n".join(blocks)
 
     # ---------------------------------------------------------------- loop
@@ -1388,22 +1430,36 @@ class KuonAgent:
         temperature: float | None = None,
         on_token: Callable[[str], None] | None = None,
     ) -> tuple[str, bool]:
-        """Run native chat completion on a reasoning-capable engine (e.g., llama-server)."""
+        """Run native chat completion on a reasoning-capable engine (e.g., llama-server).
+
+        `<think>` blocks are stripped here as well as in the engine client,
+        so a stub or alternate chat engine cannot leak reasoning text (or a
+        wrong entity named inside it) into streamed answers.
+        """
         stream_fn = getattr(self.engine, "chat_stream", None)
         if on_token is not None and callable(stream_fn):
             chunks: list[str] = []
             streamed = False
+            stripper = ThinkStripper()
             for delta in stream_fn(chat_messages, max_tokens=max_tokens, temperature=temperature):
                 if not delta:
                     continue
-                chunks.append(delta)
-                on_token(delta)
+                visible = stripper.feed(str(delta))
+                if not visible:
+                    continue
+                chunks.append(visible)
+                on_token(visible)
+                streamed = True
+            tail = stripper.finish()
+            if tail:
+                chunks.append(tail)
+                on_token(tail)
                 streamed = True
             return "".join(chunks).strip(), streamed
 
         chat_fn = getattr(self.engine, "chat")
         text = chat_fn(chat_messages, max_tokens=max_tokens, temperature=temperature)
-        return text.strip(), False
+        return strip_thinking(str(text)), False
 
     def _advise_fusion(
         self,
@@ -1416,7 +1472,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural multi-turn reasoning path for Business chat on a reasoning-capable engine."""
-        token_budget = min(max_tokens, 640) if max_tokens is not None else 360
+        token_budget = min(max_tokens, 260) if max_tokens is not None else 220
         system_parts = [_KUON_FUSION_SYSTEM]
         sources: list[dict] = []
 
@@ -1466,7 +1522,7 @@ class KuonAgent:
         max_tokens: int | None = None,
     ) -> AgentResult:
         """Natural General QA path: thinks freely, calls web search only for external factual queries."""
-        token_budget = min(max_tokens, 640) if max_tokens is not None else 360
+        token_budget = min(max_tokens, 260) if max_tokens is not None else 220
         conv = list(history or [("user", question)])
         attachments: list[tuple[str, str]] = []
         prior_users: list[str] = []
@@ -1492,15 +1548,36 @@ class KuonAgent:
         system_parts = [_KUON_FUSION_SYSTEM]
         if _needs_web_search_fusion(clean_q, has_attachments=False):
             search_query = _expand_followup_query(clean_q, prior_users[:-1])
-            gathered = self._gather(search_query)
+            gathered = self._gather(search_query)  # already relevance-filtered
             if gathered:
-                ev = self._format_evidence(gathered[:4])
+                ev = self._format_evidence(gathered[:3])
                 system_parts.append(
-                    "Gunakan [Bukti Web] di bawah ini untuk menjawab pertanyaan faktual pengguna secara akurat, "
-                    "ringkas, dan sebutkan nomor rujukan [1], [2] sesuai sumbernya:\n\n"
+                    "Gunakan HANYA [Bukti Web] di bawah untuk klaim faktual dengan sitasi [1], [2]. "
+                    "Jika bukti belum menjawab pertanyaan secara spesifik, katakan terus terang dan jangan menebak:\n\n"
                     f"[Bukti Web]\n{ev}"
                 )
-                sources_out = [{"title": s.title, "url": s.url} for s in gathered[:4]]
+                sources_out = [{"title": s.title, "url": s.url} for s in gathered[:3]]
+            elif has_temporal_marker(clean_q) or _looks_factual_question(clean_q):
+                # Search ran but nothing relevant came back (or every snippet
+                # was filtered out). Answering from weights here is exactly
+                # how a stale or invented entity gets presented as fact, so
+                # abstain honestly instead of calling the model at all.
+                indonesian = bool(_ID_WORDS.search(clean_q))
+                msg = (
+                    "Saya belum menemukan bukti web yang relevan untuk menjawab pertanyaan ini dari "
+                    "sumber yang tersedia, jadi saya tidak mau menebak."
+                    if indonesian else
+                    "I haven't found relevant web evidence for this question from the available "
+                    "sources, so I won't guess."
+                )
+                if on_token is not None:
+                    on_token(msg)
+                return AgentResult(answer=msg, notes="no relevant web evidence", sources=[])
+            else:
+                system_parts.append(
+                    "Tidak ada bukti web yang relevan yang ditemukan untuk pertanyaan ini. Jawab "
+                    "hanya bila kamu yakin, dan bila ragu katakan terus terang bahwa kamu tidak tahu."
+                )
         elif self.cfg.use_rag and self.rag is not None and _KUON_STUDIO_TOPIC_RE.search(clean_q):
             kb_bits = [chunk.text[:600] for _s, chunk in self.rag.search(clean_q, top_k=2)]
             if kb_bits:
@@ -1570,7 +1647,7 @@ class KuonAgent:
             if not flushed and buf and not buf.lstrip().lower().startswith("tool:"):
                 on_token(buf)
                 streamed = True
-            return "".join(chunks).strip(), streamed
+            return strip_thinking("".join(chunks)), streamed
 
         if temperature is not None:
             try:
@@ -1579,7 +1656,7 @@ class KuonAgent:
                 text = self.engine.complete(prompt, max_tokens=max_tokens)
         else:
             text = self.engine.complete(prompt, max_tokens=max_tokens)
-        return text.strip(), False
+        return strip_thinking(str(text)), False
 
     def advise(
         self,
@@ -1913,9 +1990,7 @@ class KuonAgent:
         if not sources:
             # short, non-question inputs are almost always conversational
             # ("haloooo", "p"); real questions must admit ignorance instead
-            looks_factual = bool(re.match(
-                r"^(who|what|where|when|why|how|which|siapa|apa|kapan|dimana|di mana|berapa|mengapa|kenapa)\b",
-                question.strip(), re.I)) or question.strip().endswith("?")
+            looks_factual = _looks_factual_question(question)
             if not looks_factual and len(question.split()) <= 3:
                 text, streamed = self._complete(
                     format_prompt(question),

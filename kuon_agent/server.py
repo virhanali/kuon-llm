@@ -5,15 +5,19 @@ Endpoints:
     GET  /v1/models              OpenAI-style model list
     POST /v1/chat/completions    OpenAI chat completions (stream=false|true)
     GET  /health                 liveness probe
+    GET  /api/kuon/health        same probe, kuonstudio-landing contract path
 
 Compatible clients can point at it with a base URL of http://host:8000/v1.
 When KUON_API_KEY is set, /v1/models and /v1/chat/completions require
-`Authorization: Bearer <key>`; /health stays open. Extra fields
+`Authorization: Bearer <key>`; the health probes stay open. Extra fields
 `x_sources` and `x_notes` are added to responses for the UI; standard
 clients simply ignore them.
 
-Run:
-    python -m kuon_agent.server --engine ollama --model qwen2.5-coder:7b --port 8000
+Production Kuon 1 (VPS): Nanbeige4.3-3B GGUF served by llama-server on
+127.0.0.1:8081 (see deploy/kuon-llama.service), this server in front of it:
+
+    python -m kuon_agent.server --engine llama-server \
+        --llama-url http://127.0.0.1:8081 --bind 127.0.0.1 --port 8000
 """
 
 from __future__ import annotations
@@ -68,7 +72,7 @@ INDEX_HTML = """<!doctype html>
 <body>
 <header>
   <h1>Kuon Studio</h1>
-  <span>from-scratch business &amp; evidence agent &mdash; verify &rarr; compute &rarr; answer</span>
+  <span>Kuon 1 &mdash; business &amp; evidence agent &mdash; verify &rarr; compute &rarr; answer</span>
   <div class="controls">
     <select id="mode" aria-label="Chat mode">
       <option value="business" selected>Business chat</option>
@@ -333,15 +337,20 @@ def build_handler(agent, model_name: str = "kuon-agent",
                     "data": [{"id": name, "object": "model", "owned_by": "kuon"}
                              for name in registry],
                 })
-            elif path == "/health":
+            elif path in ("/health", "/api/kuon/health"):
                 with state_lock:
                     active = runtime_state["active"]
                     queued = runtime_state["queued"]
                 eng = getattr(agent, "engine", None)
+                # Public Kuon 1 id when registered (production), else the
+                # handler's default id — keeps existing probes/tests stable.
+                public_model = "kuon-1" if "kuon-1" in registry else model_name
                 self._json(200, {
                     "status": "ok",
-                    "model": model_name,
+                    "model": public_model,
+                    "models": list(registry.keys()),
                     "engine": getattr(eng, "name", "unknown"),
+                    "engine_model": getattr(eng, "model", None),
                     "quant": getattr(eng, "quant_mode", None),
                     "busy": active > 0,
                     "queue_depth": queued,
@@ -556,10 +565,19 @@ def agent_from_env(args) -> KuonAgent:
             raise SystemExit("--engine llamacpp requires --model or KUON_GGUF")
         engine = LlamaCppEngine(model, binary=args.binary)
     elif engine_name == "llama-server":
+        def _env_int(key: str, default: int) -> int:
+            raw = os.environ.get(key, "").strip()
+            return int(raw) if raw.isdigit() else default
+
         engine = OpenAICompatEngine(
-            base_url=args.host or os.environ.get("KUON_LLAMA_SERVER", "http://127.0.0.1:8081"),
-            model=args.model or os.environ.get("KUON_LLAMA_MODEL", "kuon"),
-            temperature=float(os.environ.get("KUON_TEMPERATURE", "0.4")),
+            base_url=(getattr(args, "llama_url", None) or getattr(args, "host", None)
+                      or os.environ.get("KUON_LLAMA_SERVER", "http://127.0.0.1:8081")),
+            model=args.model or os.environ.get("KUON_LLAMA_MODEL", "kuon-1"),
+            temperature=float(os.environ.get("KUON_TEMPERATURE", "0.3")),
+            n_ctx=_env_int("KUON_LLAMA_CTX", 4096),
+            timeout=_env_int("KUON_LLAMA_TIMEOUT", 180),
+            enable_thinking=os.environ.get("KUON_ENABLE_THINKING", "").strip().lower()
+            in ("1", "true", "yes", "on"),
         )
     else:
         raise SystemExit(f"unknown engine {engine_name}")
@@ -594,9 +612,12 @@ def agent_from_env(args) -> KuonAgent:
         rag_index.finalize()
 
     has_exa = bool(os.environ.get("EXA_API_KEY", "").strip())
-    use_web = bool(args.web or has_exa)
-    if has_exa:
-        print("[kuon] Live web search enabled via Exa AI (General QA mode only)", flush=True)
+    # Web lookup is on by default: Exa when a key exists, otherwise the
+    # no-key DuckDuckGo/Wikipedia path. --no-web turns it off entirely.
+    use_web = not getattr(args, "no_web", False)
+    if use_web:
+        source_msg = "Exa AI" if has_exa else "DuckDuckGo + Wikipedia (no EXA_API_KEY)"
+        print(f"[kuon] Live web search enabled via {source_msg} (General QA mode only)", flush=True)
     return KuonAgent(engine, AgentConfig(
         use_rag=bool(rag_path),
         use_wiki=not args.no_wiki,
@@ -635,13 +656,17 @@ def main() -> None:
     ap.add_argument("--checkpoint", default=None)
     ap.add_argument("--model", default=None, help="Ollama model or GGUF path")
     ap.add_argument("--host", default=None, help="Ollama host (http://localhost:11434)")
+    ap.add_argument("--llama-url", default=None,
+                    help="llama-server base URL for --engine llama-server "
+                         "(default: env KUON_LLAMA_SERVER or http://127.0.0.1:8081)")
     ap.add_argument("--binary", default="llama-cli")
     ap.add_argument("--device", default=None)
     ap.add_argument("--rag", default=None, help="file or directory for RAG (.txt, .md, .csv, .tsv)")
     ap.add_argument("--semantic-rag", action="store_true",
                     help="combine BM25 with MIT multilingual-e5-small ONNX semantic search (or set KUON_SEMANTIC_RAG=1)")
     ap.add_argument("--no-wiki", action="store_true")
-    ap.add_argument("--web", action="store_true", help="enable DuckDuckGo search")
+    ap.add_argument("--web", action="store_true", help="enable web search (already the default; kept for compatibility)")
+    ap.add_argument("--no-web", action="store_true", help="disable live web search entirely")
     ap.add_argument("--no-think", action="store_true")
     ap.add_argument("--ollama-model", default=None,
                     help="register a second engine served as model id 'qwen' (e.g. qwen2.5:3b)")
@@ -652,7 +677,7 @@ def main() -> None:
     agent = agent_from_env(args)
     # The Worker and the landing playground ask for "kuon-1"; keep that id
     # resolvable so a strict client never falls back to the wrong model.
-    agents = {"kuon-agent": agent, "kuon-1": agent}
+    agents = {"kuon-1": agent, "kuon-agent": agent}
     extra_model = args.ollama_model or os.environ.get("KUON_OLLAMA_MODEL")
     if extra_model:
         agents["qwen"] = KuonAgent(OllamaEngine(model=extra_model),

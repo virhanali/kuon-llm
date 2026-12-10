@@ -5,7 +5,7 @@ prompt-masked cross-entropy: the model is trained to produce the assistant
 turns, not the user prompts.
 
 Checkpoints produced here use the same dict format as the pretrainer, so
-`scripts/generate.py` works on them directly.
+`kuon.generate` (and the legacy `KuonEngine`) work on them directly.
 """
 
 from __future__ import annotations

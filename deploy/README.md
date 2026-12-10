@@ -1,3 +1,22 @@
+# Kuon 1 (`Nanbeige4.3-3B` via llama-server) — VPS production
+
+Production Kuon 1 runs on a 2 vCPU / 7.5 GiB VPS: `llama-server` serves the
+Nanbeige4.3-3B `Q4_K_M` GGUF on `127.0.0.1:8081` (`deploy/kuon-llama.service`,
+`-t 2 -c 4096 --cache-ram 256`, `MemoryMax=4500M`) and `kuon_agent` serves the
+OpenAI-compatible API on `127.0.0.1:8000` (`deploy/kuon-studio.service`,
+`--engine llama-server --llama-url http://127.0.0.1:8081`).
+
+```bash
+NANBEIGE_GGUF_URL="https://.../Nanbeige4.3-3B-Q4_K_M.gguf" bash deploy/setup-vps.sh
+curl -s 127.0.0.1:8000/api/kuon/health   # {"status":"ok","model":"kuon-1",...}
+```
+
+Manual steps: [vps.md](vps.md). Thinking mode stays off on the VPS.
+The sections below are the older Kuon 1.1 GPU training/serving research,
+kept for reference — they are not the Kuon 1 VPS path.
+
+---
+
 # Kuon 1.1 (`Qwen/Qwen4-35B-A3B`) — Training & ≤ $40/mo Serving Guide
 
 ## 1. Training `Kuon 1.1` Directly on `Qwen/Qwen4-35B-A3B-FP8`
