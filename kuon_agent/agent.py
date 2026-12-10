@@ -1136,13 +1136,36 @@ def _answer_table_analytics(user_msgs: list[str], indonesian: bool) -> AgentResu
     if len(headers) < 2 or not rows:
         return None
 
+    q_low = query_text.casefold()
+    # Identify numeric columns first, then pick the best label column (matching query header
+    # such as "Produk" / "Cabang" rather than blindly using col 0 which is often "Tanggal" / "No").
+    num_col_indices: set[int] = set()
+    for ci in range(len(headers)):
+        parsed_cnt = sum(1 for r in rows if ci < len(r) and parse_amount(r[ci])[0] is not None)
+        if parsed_cnt >= 2 and parsed_cnt >= len(rows) // 2:
+            num_col_indices.add(ci)
+
+    text_cols = [ci for ci in range(len(headers)) if ci not in num_col_indices]
+    label_ci = 0
+    if text_cols:
+        matched_label_ci = next(
+            (ci for ci in text_cols if headers[ci].strip() and headers[ci].strip().casefold() in q_low),
+            None,
+        )
+        if matched_label_ci is not None:
+            label_ci = matched_label_ci
+        else:
+            label_ci = text_cols[0]
+
     numeric_cols: dict[int, list[tuple[str, float, str | None]]] = {}
-    for ci in range(1, len(headers)):
+    for ci in range(len(headers)):
+        if ci == label_ci or ci not in num_col_indices:
+            continue
         entries: list[tuple[str, float, str | None]] = []
         for r in rows:
-            if ci >= len(r):
+            if ci >= len(r) or label_ci >= len(r):
                 continue
-            label = r[0].strip() if r else ""
+            label = r[label_ci].strip()
             val, unit = parse_amount(r[ci])
             if label and val is not None:
                 entries.append((label, val, unit))
@@ -1150,8 +1173,6 @@ def _answer_table_analytics(user_msgs: list[str], indonesian: bool) -> AgentResu
             numeric_cols[ci] = entries
     if not numeric_cols:
         return None
-
-    q_low = query_text.casefold()
     chosen_ci: int | None = None
     for ci in numeric_cols:
         h_low = headers[ci].strip().casefold()

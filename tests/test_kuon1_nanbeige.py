@@ -464,6 +464,21 @@ def test_csv_attachment_in_general_mode_uses_deterministic_analytics_and_strips_
     assert any(s.get("title") == "penjualan.csv" for s in res.sources)
 
 
+def test_excel_style_table_with_date_col_picks_product_label():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    payload = (
+        "[Attachment: laporan-q4.xlsx]\n"
+        "Tanggal,Produk,Omzet\n2026-01-01,Kopi Susu,15000000\n2026-01-02,Teh Tarik,41000000\n"
+        "[/Attachment]\n\nProduk mana omzet tertinggi dan berapa persen porsinya?"
+    )
+    res = agent.advise([("user", payload)])
+    assert engine.calls == []
+    assert "Teh Tarik" in res.answer
+    assert "41.000.000" in res.answer
+    assert any(s.get("title") == "laporan-q4.xlsx" for s in res.sources)
+
+
 def test_large_multi_attachments_stay_within_context_budget():
     captured_msgs: list[list[dict]] = []
 
