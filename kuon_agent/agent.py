@@ -45,7 +45,7 @@ _TOOL_CALL_RE = re.compile(
 _ID_WORDS = re.compile(
     r"\b(?:apa|apakah|siapa|kapan|dimana|mengapa|kenapa|bagaimana|berapa|berikut|sekarang|adalah|"
     r"dengan|untuk|tidak|bisa|sudah|belum|saya|aku|anda|kamu|ku|biaya|bisnis|bisnisku|bulan|cabang|"
-    r"dari|harga|hitung|hpp|jualan|kami|ke|kotor|laba|lesu|minggu|modal|omzet|omset|pelanggan|"
+    r"dari|harga|hitung|hpp|jualan|kami|ke|kotor|laba|lesu|minggu|modal|omzet|omset|pelanggan|tolong|"
     r"pendapatan|penjualan|persen|pesanan|produk|rugi|sepi|stok|toko|turun|untung|yang)\b",
     re.I,
 )
@@ -510,7 +510,13 @@ def _summarize_attached_document(filename: str, body: str, indonesian: bool) -> 
     if tbl is not None:
         try:
             summary = summarize_table(tbl)
-            num_stats = summary.get("numeric_summary") or {}
+            # Drop pure index columns ("No", "Nomor", ...) — totalling row
+            # numbers is noise that buries the real measures in the summary.
+            num_stats = {
+                col: st
+                for col, st in (summary.get("numeric_summary") or {}).items()
+                if col.strip().casefold().rstrip(".") not in {"no", "nomor", "number", "#"}
+            }
             if num_stats:
                 lines_out: list[str] = []
                 header = (
@@ -1075,6 +1081,7 @@ _COL_SYNONYMS: tuple[frozenset[str], ...] = (
     frozenset({"biaya", "cost", "costs", "hpp", "cogs", "pengeluaran", "expense", "expenses"}),
     frozenset({"laba", "profit", "net profit", "laba bersih", "gross profit", "laba kotor"}),
     frozenset({"unit", "units", "qty", "quantity", "terjual", "sold", "volume", "paket"}),
+    frozenset({"stock", "stok", "inventory", "persediaan", "opname", "on hand", "available", "tersedia"}),
     frozenset({"pelanggan", "pembeli", "pengunjung", "customers", "buyers", "visitors"}),
 )
 
@@ -1180,9 +1187,27 @@ def _answer_table_analytics(user_msgs: list[str], indonesian: bool) -> AgentResu
             chosen_ci = ci
             break
     if chosen_ci is None:
+        # A quantity-intent question ("berapa total stock yang tersedia?")
+        # should prefer a Qty-like column over a Value column when both match.
+        q_tokens = set(re.findall(r"[a-z0-9]+", q_low))
+        wants_qty = bool(q_tokens & {"stock", "stok", "qty", "quantity", "inventory", "persediaan", "tersedia", "unit", "units"})
+        qty_tokens = {"qty", "quantity", "stock", "stok", "unit", "units"}
         for syn_group in _COL_SYNONYMS:
             if any(re.search(rf"(?<!\w){re.escape(s)}(?!\w)", q_low) for s in syn_group):
-                cands = [ci for ci in numeric_cols if headers[ci].strip().casefold() in syn_group]
+                def _header_in_group(h: str, group: frozenset[str] = syn_group) -> bool:
+                    hl = h.strip().casefold()
+                    if hl in group:
+                        return True
+                    return bool(set(re.findall(r"[a-z0-9]+", hl)) & group)
+
+                cands = [ci for ci in numeric_cols if _header_in_group(headers[ci])]
+                if len(cands) > 1 and wants_qty:
+                    qty_cands = [
+                        ci for ci in cands
+                        if set(re.findall(r"[a-z0-9]+", headers[ci].strip().casefold())) & qty_tokens
+                    ]
+                    if len(qty_cands) == 1:
+                        cands = qty_cands
                 if len(cands) == 1:
                     chosen_ci = cands[0]
                     break

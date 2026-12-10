@@ -497,6 +497,30 @@ def test_summary_request_on_xlsx_attachment_bypasses_llama_in_both_modes():
         assert any(s.get("title") == "laporan.xlsx" for s in res.sources)
 
 
+def test_followup_total_stock_on_opname_attachment_uses_qty_column():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    payload = (
+        "[Attachment: CPP UPLOAD FINAL.xlsx]\n"
+        "# Sheet: OPname\n"
+        "No,Opname Qty,Opname Value\n1,100,1500000\n2,200,3000000\n3,300,4500000\n"
+        "[/Attachment]\n\ntolong summarize"
+    )
+    res1 = agent.advise([("user", payload)])
+    assert engine.calls == []
+    assert "Ringkasan tabel CPP UPLOAD FINAL.xlsx" in res1.answer
+    assert "- No:" not in res1.answer
+    conv = [
+        ("user", payload),
+        ("assistant", res1.answer),
+        ("user", "berapa total stock yang tersedia?"),
+    ]
+    res2 = agent.advise(conv)
+    assert engine.calls == []
+    assert "Total Opname Qty: 600" in res2.answer
+    assert any(s.get("title") == "CPP UPLOAD FINAL.xlsx" for s in res2.sources)
+
+
 def test_large_multi_attachments_stay_within_context_budget():
     captured_msgs: list[list[dict]] = []
 
