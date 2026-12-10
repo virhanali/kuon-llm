@@ -367,6 +367,12 @@ def build_handler(agent, model_name: str = "kuon-agent",
                 self._unauthorized()
                 return
             sse_started = False
+            heartbeat_stop = None
+            heartbeat_thread = None
+            sse_write_lock = threading.RLock()
+
+            def stop_heartbeat():  # replaced below once SSE helpers exist
+                pass
             try:
                 raw_len = self.headers.get("Content-Length", "0")
                 try:
@@ -415,14 +421,17 @@ def build_handler(agent, model_name: str = "kuon-agent",
                 created = int(time.time())
                 emitted_any = False
 
+                sse_write_lock = threading.RLock()
+
                 def start_sse():
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("X-Accel-Buffering", "no")
-                    self.send_header("Connection", "close")
-                    self._cors()
-                    self.end_headers()
+                    with sse_write_lock:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("X-Accel-Buffering", "no")
+                        self.send_header("Connection", "close")
+                        self._cors()
+                        self.end_headers()
                     send_chunk({"role": "assistant"})
 
                 def send_chunk(delta: dict, finish=None, extra: dict | None = None):
@@ -433,8 +442,15 @@ def build_handler(agent, model_name: str = "kuon-agent",
                     }
                     if extra:
                         frame.update(extra)
-                    self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
-                    self.wfile.flush()
+                    with sse_write_lock:
+                        self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
+                        self.wfile.flush()
+
+                def stop_heartbeat():
+                    if heartbeat_stop is not None:
+                        heartbeat_stop.set()
+                    if heartbeat_thread is not None:
+                        heartbeat_thread.join(timeout=2)
 
                 def on_token(piece: str):
                     nonlocal sse_started, emitted_any
@@ -451,6 +467,28 @@ def build_handler(agent, model_name: str = "kuon-agent",
                     "max_tokens": max_tokens,
                     "on_token": (on_token if wants_stream else None),
                 }
+
+                if wants_stream:
+                    # Send SSE headers + first frame IMMEDIATELY, before queueing
+                    # and generation. Otherwise proxies between client and this
+                    # server see no bytes during a long prefill/queue wait and
+                    # kill the request with a header/idle timeout (~20s), which
+                    # the edge then mislabels as "server waking up".
+                    start_sse()
+                    sse_started = True
+                    heartbeat_stop = threading.Event()
+
+                    def _heartbeat():
+                        while not heartbeat_stop.wait(5.0):
+                            try:
+                                with sse_write_lock:
+                                    self.wfile.write(b": keepalive\n\n")
+                                    self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, OSError):
+                                break
+
+                    heartbeat_thread = threading.Thread(target=_heartbeat, daemon=True)
+                    heartbeat_thread.start()
 
                 acquired = False
                 with state_lock:
@@ -474,12 +512,26 @@ def build_handler(agent, model_name: str = "kuon-agent",
                                             "code": "context_length_exceeded",
                                             "message": "The latest message exceeds the token budget. Shorten it and try again.",
                                         }})
+                                    else:
+                                        stop_heartbeat()
+                                        send_chunk({"content": "The latest message exceeds the token budget. Shorten it and try again."})
+                                        send_chunk({}, "stop", {"x_sources": [], "x_notes": ""})
+                                        with sse_write_lock:
+                                            self.wfile.write(b"data: [DONE]\n\n")
+                                            self.wfile.flush()
                                     return
                                 except NotImplementedError:
                                     if not sse_started:
                                         self._json(501, {"error": {
                                             "message": "Business chat is unavailable on the selected engine.",
                                         }})
+                                    else:
+                                        stop_heartbeat()
+                                        send_chunk({"content": "Business chat is unavailable on the selected engine."})
+                                        send_chunk({}, "stop", {"x_sources": [], "x_notes": ""})
+                                        with sse_write_lock:
+                                            self.wfile.write(b"data: [DONE]\n\n")
+                                            self.wfile.flush()
                                     return
                             else:
                                 qa_history = [(m["role"], _content_of(m).strip())
@@ -494,6 +546,7 @@ def build_handler(agent, model_name: str = "kuon-agent",
                         with state_lock:
                             runtime_state["queued"] -= 1
 
+                stop_heartbeat()
                 if wants_stream:
                     if not sse_started:
                         start_sse()
@@ -506,10 +559,21 @@ def build_handler(agent, model_name: str = "kuon-agent",
                 else:
                     self._completion(result, question, requested)
             except (BrokenPipeError, ConnectionResetError):
+                stop_heartbeat()
                 return
             except Exception as error:  # never leak tracebacks to clients
+                stop_heartbeat()
                 if not sse_started:
                     self._json(500, {"error": {"message": str(error)}})
+                elif wants_stream:
+                    try:
+                        send_chunk({"content": str(error) or "Kuon 1 could not complete the request."})
+                        send_chunk({}, "stop", {"x_sources": [], "x_notes": ""})
+                        with sse_write_lock:
+                            self.wfile.write(b"data: [DONE]\n\n")
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
 
         # --------------------------------------------------------- responses
 

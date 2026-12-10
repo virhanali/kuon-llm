@@ -1073,7 +1073,7 @@ _TABLE_OP_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
     ("max", re.compile(r"\b(?:tertinggi|terbesar|paling\s+(?:tinggi|besar|banyak)|terlaris|highest|largest|biggest|maximum|top\s+\d*|most)\b", re.I)),
     ("min", re.compile(r"\b(?:terendah|terkecil|paling\s+(?:rendah|kecil|sedikit)|lowest|smallest|minimum|least)\b", re.I)),
     ("avg", re.compile(r"\b(?:rata[\s-]?rata|rerata|average|mean)\b", re.I)),
-    ("sum", re.compile(r"\b(?:total|jumlah\s+(?:keseluruhan|semua|total)|sum(?:\s+of)?)\b", re.I)),
+    ("sum", re.compile(r"\b(?:total(?:nya)?|jumlah(?:nya)?(?:\s+(?:keseluruhan|semua|total))?|sum(?:\s+of)?)\b", re.I)),
 )
 _COL_SYNONYMS: tuple[frozenset[str], ...] = (
     _REVENUE_HEADERS,
@@ -1108,6 +1108,96 @@ def _format_table_val(value: float, unit: str | None, indonesian: bool) -> str:
     if unit:
         return f"{unit} {formatted}"
     return formatted
+
+
+_ROW_COUNT_RE = re.compile(
+    r"\b(?:berapa|ada\s+berapa|jumlah|total)\s+(?:banyak\s+)?(?:data|baris|row|rows|record|records|entri|entries)(?:nya)?\b",
+    re.I,
+)
+_COUNT_WORD_RE = re.compile(r"\b(?:berapa|ada\s+berapa|jumlah|total)\b", re.I)
+_DISTINCT_INTENT_RE = re.compile(r"\b(?:berbeda|unik|distinct|macam|jenis)\b", re.I)
+
+
+def _answer_attachment_table_counts(
+    attachments: list[tuple[str, str]], latest_user_text: str, indonesian: bool
+) -> AgentResult | None:
+    """Deterministic row-count / distinct-value answers for table attachments.
+
+    Simple follow-ups like "ada berapa data?" must never fall through to the
+    LLM fusion path, where the whole table is re-prefilled for minutes.
+    """
+    if not attachments:
+        return None
+    att_name, att_body = attachments[-1]
+    tbl = _extract_embedded_table(att_body)
+    if tbl is None:
+        return None
+    try:
+        headers, rows = parse_table(tbl)
+    except ValueError:
+        return None
+    if not headers or not rows:
+        return None
+
+    if _DISTINCT_INTENT_RE.search(latest_user_text) and _COUNT_WORD_RE.search(latest_user_text):
+        label_ci = 0
+        for ci in range(len(headers)):
+            vals = [r[ci] for r in rows if ci < len(r)]
+            if vals and sum(1 for v in vals if parse_amount(v)[0] is None) >= max(1, len(vals) // 2):
+                label_ci = ci
+                break
+        distinct = {
+            r[label_ci].strip().casefold()
+            for r in rows
+            if label_ci < len(r) and r[label_ci].strip()
+        }
+        header = headers[label_ci].strip() or f"kolom {label_ci + 1}"
+        answer = (
+            f"Di kolom {header} ada {_format_num(len(distinct), True)} nilai berbeda "
+            f"(dari {_format_num(len(rows), True)} baris)."
+            if indonesian
+            else f"The {header} column has {len(distinct)} distinct values (across {len(rows)} rows)."
+        )
+        return AgentResult(
+            answer=answer,
+            notes=f"table_distinct(file={att_name}, col={header}, n={len(distinct)})",
+            sources=[{"title": att_name, "url": ""}],
+        )
+
+    if _ROW_COUNT_RE.search(latest_user_text):
+        answer = (
+            f"File {att_name} punya {_format_num(len(rows), True)} baris data."
+            if indonesian
+            else f"{att_name} has {len(rows)} data rows."
+        )
+        return AgentResult(
+            answer=answer,
+            notes=f"table_count(file={att_name}, rows={len(rows)})",
+            sources=[{"title": att_name, "url": ""}],
+        )
+    return None
+
+
+def _relevant_attachment_excerpt(body: str, query: str, prior_user_msgs: list[str]) -> str:
+    """Bounded excerpt for the LLM fusion path: head lines + BM25-relevant chunks.
+
+    Dumping a whole multi-thousand-token attachment into the prompt makes CPU
+    prefill take minutes and trips upstream timeouts; a bounded excerpt keeps
+    the prompt small while still grounding open-ended analysis questions.
+    """
+    expanded = _expand_followup_query(query, prior_user_msgs)
+    index = BM25Index()
+    index.add_text(body, source="attachment", max_chars=600, overlap_chars=80)
+    index.finalize()
+    hits = index.search(expanded, top_k=3) if expanded.strip() else []
+    head = "\n".join(body.splitlines()[:6])[:700]
+    parts = [head] if head else []
+    for _score, chunk in hits:
+        text = chunk.text.strip()
+        if text and text not in head:
+            parts.append(text)
+    excerpt, _truncated = _truncate_at_line("\n...\n".join(parts), 2600)
+    return excerpt + "\n[... sebagian isi dipotong; hanya awal dan bagian relevan yang dimuat ...]"
 
 
 def _answer_table_analytics(user_msgs: list[str], indonesian: bool) -> AgentResult | None:
@@ -1219,6 +1309,57 @@ def _answer_table_analytics(user_msgs: list[str], indonesian: bool) -> AgentResu
             if len(rev_cands) == 1:
                 chosen_ci = rev_cands[0]
             else:
+                # Ambiguous column (e.g. "berapa totalnya?" over Qty+Value):
+                # answer the same aggregation for every numeric column instead
+                # of giving up and sending the whole table to the LLM.
+                fallback_op = next(
+                    (op for op in ("max", "min", "avg", "sum") if op in matched_ops), None
+                )
+                if fallback_op is not None:
+                    usable = [
+                        (ci, ents)
+                        for ci, ents in numeric_cols.items()
+                        if headers[ci].strip().casefold().rstrip(".")
+                        not in {"no", "nomor", "number", "#"}
+                    ]
+                    if usable:
+                        heads = {
+                            "sum": ("Total semua kolom:", "Totals for all columns:"),
+                            "avg": ("Rata-rata semua kolom:", "Average for all columns:"),
+                            "max": ("Nilai tertinggi per kolom:", "Highest per column:"),
+                            "min": ("Nilai terendah per kolom:", "Lowest per column:"),
+                        }
+                        lines = [heads[fallback_op][0 if indonesian else 1]]
+                        for ci, ents in usable:
+                            cname = headers[ci].strip()
+                            c_units = {u for _, _, u in ents if u}
+                            c_unit = next(iter(c_units)) if len(c_units) == 1 else None
+                            c_total = sum(v for _, v, _ in ents)
+                            if fallback_op == "sum":
+                                lines.append(f"- {cname}: {_format_table_val(c_total, c_unit, indonesian)}")
+                            elif fallback_op == "avg":
+                                lines.append(
+                                    f"- {cname}: {_format_table_val(c_total / len(ents), c_unit, indonesian)}"
+                                )
+                            elif fallback_op == "max":
+                                top = max(ents, key=lambda x: x[1])
+                                lines.append(
+                                    f"- {cname}: {top[0]} sebesar {_format_table_val(top[1], c_unit, indonesian)}"
+                                    if indonesian
+                                    else f"- {cname}: {top[0]} at {_format_table_val(top[1], c_unit, indonesian)}"
+                                )
+                            else:
+                                low = min(ents, key=lambda x: x[1])
+                                lines.append(
+                                    f"- {cname}: {low[0]} sebesar {_format_table_val(low[1], c_unit, indonesian)}"
+                                    if indonesian
+                                    else f"- {cname}: {low[0]} at {_format_table_val(low[1], c_unit, indonesian)}"
+                                )
+                        return AgentResult(
+                            answer="\n".join(lines),
+                            notes=f"table_analytics(op={fallback_op}, cols=all, n={len(usable[0][1])})",
+                            sources=[{"title": "tool:table_analytics", "url": ""}],
+                        )
                 return None
 
     col_name = headers[chosen_ci].strip()
@@ -1847,10 +1988,20 @@ class KuonAgent:
             per_file_cap = max(1_000, max_total_chars // len(recent_atts))
             att_blocks: list[str] = []
             seen_titles: set[str] = set()
+            _prior_users: list[str] = []
+            for _role, _content in messages:
+                if _role == "user":
+                    _att, _rem = _extract_attachments(_content)
+                    _prior_users.append(_rem or _content)
             for name, body in recent_atts:
-                clipped, was_clipped = _truncate_at_line(body, per_file_cap)
-                if was_clipped:
-                    clipped += "\n[... sebagian isi dipotong karena batas konteks ...]"
+                if len(body) > 4000:
+                    clipped = _relevant_attachment_excerpt(
+                        body, latest_user_text, _prior_users[:-1]
+                    )
+                else:
+                    clipped, was_clipped = _truncate_at_line(body, per_file_cap)
+                    if was_clipped:
+                        clipped += "\n[... sebagian isi dipotong karena batas konteks ...]"
                 att_blocks.append(f'<dokumen_lampiran nama="{name}">\n{clipped}\n</dokumen_lampiran>')
                 if name not in seen_titles:
                     seen_titles.add(name)
@@ -2165,6 +2316,12 @@ class KuonAgent:
             if on_token is not None and table_analytics_answer.answer:
                 on_token(table_analytics_answer.answer)
             return table_analytics_answer
+
+        counts_answer = _answer_attachment_table_counts(attachments, latest_user_text, indonesian)
+        if counts_answer is not None:
+            if on_token is not None and counts_answer.answer:
+                on_token(counts_answer.answer)
+            return counts_answer
 
         embedded_tbl = _extract_embedded_table(latest_raw_user_text)
         if not embedded_tbl:

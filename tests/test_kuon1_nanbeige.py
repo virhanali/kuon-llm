@@ -521,6 +521,70 @@ def test_followup_total_stock_on_opname_attachment_uses_qty_column():
     assert any(s.get("title") == "CPP UPLOAD FINAL.xlsx" for s in res2.sources)
 
 
+def test_row_count_and_ambiguous_total_followups_are_deterministic():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    payload = (
+        "[Attachment: CPP UPLOAD FINAL.xlsx]\n"
+        "# Sheet: OPname\n"
+        "No,Opname Qty,Opname Value\n1,100,1500000\n2,200,3000000\n3,300,4500000\n"
+        "[/Attachment]\n\ntolong summarize"
+    )
+    res1 = agent.advise([("user", payload)])
+    assert engine.calls == []
+
+    res_count = agent.advise([
+        ("user", payload),
+        ("assistant", res1.answer),
+        ("user", "ada berapa data?"),
+    ])
+    assert engine.calls == []
+    assert "3 baris data" in res_count.answer
+
+    res_total = agent.advise([
+        ("user", payload),
+        ("assistant", res1.answer),
+        ("user", "berapa totalnya?"),
+    ])
+    assert engine.calls == []
+    assert "Total semua kolom:" in res_total.answer
+    assert "Opname Qty: 600" in res_total.answer
+    assert "Opname Value: 9.000.000" in res_total.answer
+
+
+def test_distinct_values_followup_is_deterministic():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    payload = (
+        "[Attachment: penjualan.csv]\n"
+        "Produk,Omzet\nKopi Susu,100\nTeh Tarik,200\nKopi Susu,300\n"
+        "[/Attachment]\n\ntolong ringkaskan"
+    )
+    res = agent.advise([("user", payload), ("assistant", "Siap."), ("user", "ada berapa produk berbeda?")])
+    assert engine.calls == []
+    assert "2 nilai berbeda" in res.answer
+
+
+def test_large_attachment_fusion_uses_bounded_relevant_excerpt():
+    engine = _FakeChatEngine(answer="jawaban fusion")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    rows = ["No,Produk,Omzet"]
+    for i in range(1, 401):
+        name = "ProdukUnikZzz" if i == 390 else f"Produk{i}"
+        rows.append(f"{i},{name},{i * 1000}")
+    payload = (
+        "[Attachment: besar.xlsx]\n# Sheet: Penjualan\n" + "\n".join(rows) +
+        "\n[/Attachment]\n\nJelaskan baris tentang ProdukUnikZzz di file ini"
+    )
+    res = agent.advise([("user", payload)])
+    assert res.answer == "jawaban fusion"
+    assert engine.calls
+    joined = "\n".join(m.get("content", "") for m in engine.calls[-1])
+    assert "ProdukUnikZzz" in joined
+    assert "sebagian isi dipotong" in joined
+    assert len(joined) < 7000
+
+
 def test_large_multi_attachments_stay_within_context_budget():
     captured_msgs: list[list[dict]] = []
 
