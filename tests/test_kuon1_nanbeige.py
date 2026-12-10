@@ -585,6 +585,21 @@ def test_large_attachment_fusion_uses_bounded_relevant_excerpt():
     assert len(joined) < 7000
 
 
+def test_truncated_attachment_answers_carry_warning():
+    engine = _FakeChatEngine(answer="should not be called")
+    agent = KuonAgent(engine, AgentConfig(use_rag=False, use_wiki=False, use_web=False, think=False))
+    payload = (
+        "[Attachment: big.csv]\n"
+        "Produk,Omzet\nKopi,100\nTeh,200\n"
+        "[attachment_truncated: showing first part only]\n"
+        "[/Attachment]\n\nada berapa data?"
+    )
+    res = agent.advise([("user", payload)])
+    assert engine.calls == []
+    assert "terpotong" in res.answer
+    assert "2 baris data" in res.answer
+
+
 def test_large_multi_attachments_stay_within_context_budget():
     captured_msgs: list[list[dict]] = []
 

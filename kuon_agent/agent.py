@@ -504,6 +504,24 @@ def _extract_attachments(text: str) -> tuple[list[tuple[str, str]], str]:
     return attachments, remainder
 
 
+_ATTACHMENT_TRUNCATED_RE = re.compile(r"^\[attachment_truncated:.*\]$", re.M)
+
+
+def _with_truncation_warning(
+    answer: str, attachments: list[tuple[str, str]], indonesian: bool
+) -> str:
+    """Warn when deterministic figures cover only the readable first part."""
+    if not attachments or not _ATTACHMENT_TRUNCATED_RE.search(attachments[-1][1]):
+        return answer
+    warn = (
+        "Perhatian: lampiran ini terpotong saat diunggah, angka berikut hanya "
+        "dari bagian awal file yang terbaca di sini."
+        if indonesian
+        else "Note: this attachment was truncated on upload; figures below cover only the readable first part."
+    )
+    return answer if answer.startswith(warn) else warn + "\n\n" + answer
+
+
 def _summarize_attached_document(filename: str, body: str, indonesian: bool) -> AgentResult:
     """Build a 100% grounded extractive overview of an uploaded document or table."""
     tbl = _extract_embedded_table(body)
@@ -2303,6 +2321,7 @@ class KuonAgent:
         )
         sales_answer = _answer_sales_change(analytics_msgs, indonesian)
         if sales_answer is not None:
+            sales_answer.answer = _with_truncation_warning(sales_answer.answer, attachments, indonesian)
             if attachments and not any(s.get("title") == attachments[-1][0] for s in sales_answer.sources):
                 sales_answer.sources.append({"title": attachments[-1][0], "url": ""})
             if on_token is not None and sales_answer.answer:
@@ -2311,6 +2330,9 @@ class KuonAgent:
 
         table_analytics_answer = _answer_table_analytics(analytics_msgs, indonesian)
         if table_analytics_answer is not None:
+            table_analytics_answer.answer = _with_truncation_warning(
+                table_analytics_answer.answer, attachments, indonesian
+            )
             if attachments and not any(s.get("title") == attachments[-1][0] for s in table_analytics_answer.sources):
                 table_analytics_answer.sources.append({"title": attachments[-1][0], "url": ""})
             if on_token is not None and table_analytics_answer.answer:
@@ -2319,6 +2341,7 @@ class KuonAgent:
 
         counts_answer = _answer_attachment_table_counts(attachments, latest_user_text, indonesian)
         if counts_answer is not None:
+            counts_answer.answer = _with_truncation_warning(counts_answer.answer, attachments, indonesian)
             if on_token is not None and counts_answer.answer:
                 on_token(counts_answer.answer)
             return counts_answer
@@ -2364,6 +2387,7 @@ class KuonAgent:
                 re.search(r"\b(?:ringkas|rangkum|ikhtisar|poin\s+utama|isi\s+utama)\w*", latest_user_text, re.I)
             )
             doc_summary = _summarize_attached_document(att_name, att_body, summary_indonesian)
+            doc_summary.answer = _with_truncation_warning(doc_summary.answer, attachments, indonesian)
             if not any(s.get("title") == att_name for s in doc_summary.sources):
                 doc_summary.sources.append({"title": att_name, "url": ""})
             if on_token is not None and doc_summary.answer:
