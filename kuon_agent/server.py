@@ -32,7 +32,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from kuon_agent.agent import AgentConfig, ContextLimitError, KuonAgent
+from kuon_agent.agent import AgentConfig, AgentResult, ContextLimitError, KuonAgent
 from kuon_agent.llm import KuonEngine, LlamaCppEngine, MockEngine, OllamaEngine, OpenAICompatEngine
 from kuon_agent.rag import BM25Index, HybridIndex, OnnxE5Embedder
 
@@ -500,7 +500,23 @@ def build_handler(agent, model_name: str = "kuon-agent",
                             runtime_state["queued"] -= 1
                             runtime_state["active"] += 1
                         try:
-                            if payload.get("x_kuon_mode") == "business":
+                            if payload.get("x_kuon_mode") == "direct":
+                                direct_msgs = [
+                                    {"role": m["role"], "content": _content_of(m).strip()}
+                                    for m in messages[:user_index + 1]
+                                    if isinstance(m, dict) and m.get("role") in ("system", "user", "assistant")
+                                    and _content_of(m).strip()
+                                ]
+                                chat_fn = getattr(chosen.engine, "chat", None)
+                                if not callable(chat_fn):
+                                    raise NotImplementedError("Direct chat unavailable on this engine.")
+                                answer_text = chat_fn(
+                                    direct_msgs,
+                                    max_tokens=max_tokens or 240,
+                                    temperature=temperature,
+                                )
+                                result = AgentResult(answer=answer_text, notes="direct", sources=[])
+                            elif payload.get("x_kuon_mode") == "business":
                                 history = [(m["role"], _content_of(m).strip())
                                            for m in messages[:user_index + 1]
                                            if m.get("role") in ("user", "assistant")]
