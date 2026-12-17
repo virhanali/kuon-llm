@@ -21,6 +21,10 @@ import math
 import operator
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kuon_agent.panggil_tools import PanggilResearchClient
 
 
 _BIN_OPS = {
@@ -532,3 +536,113 @@ def verify_grounded_answer(
                 return False, fallback
 
     return True, None
+
+
+RESEARCH_TOOL_SPECS = {
+    "check_market_price": {
+        "name": "check_market_price",
+        "description": (
+            "Riset harga pasar pembanding untuk produk atau jasa di wilayah tertentu "
+            "dengan hitungan deterministik min, median, dan max (read-only)."
+        ),
+        "arguments": {
+            "item": {"type": "string", "required": True, "description": "Nama produk atau jasa."},
+            "region": {"type": "string", "required": False, "default": "Indonesia"},
+            "limit": {"type": "integer", "required": False, "default": 5},
+        },
+        "argument_names": ("item", "region", "limit"),
+        "read_only": True,
+    },
+    "check_vendor_reputation": {
+        "name": "check_vendor_reputation",
+        "description": (
+            "Cek berita dan ulasan publik vendor, dengan opsi profil emiten IDX "
+            "bila ticker diisi (read-only)."
+        ),
+        "arguments": {
+            "vendor_name": {"type": "string", "required": True, "description": "Nama vendor."},
+            "ticker": {"type": "string", "required": False, "default": ""},
+        },
+        "argument_names": ("vendor_name", "ticker"),
+        "read_only": True,
+    },
+    "check_branch_reviews": {
+        "name": "check_branch_reviews",
+        "description": (
+            "Cek rating dan ringkasan ulasan publik cabang Google Maps (read-only)."
+        ),
+        "arguments": {
+            "place_query": {"type": "string", "required": True, "description": "Nama atau kueri tempat/cabang."},
+            "limit": {"type": "integer", "required": False, "default": 10},
+        },
+        "argument_names": ("place_query", "limit"),
+        "read_only": True,
+    },
+    "brief_company_prospect": {
+        "name": "brief_company_prospect",
+        "description": (
+            "Briefing singkat pra-meeting dari situs/berita publik, dengan opsi "
+            "grup usaha IDX bila ticker diisi (read-only)."
+        ),
+        "arguments": {
+            "company": {"type": "string", "required": True, "description": "Nama perusahaan."},
+            "domain": {"type": "string", "required": False, "default": ""},
+            "ticker": {"type": "string", "required": False, "default": ""},
+        },
+        "argument_names": ("company", "domain", "ticker"),
+        "read_only": True,
+    },
+}
+
+
+def _research_tool_error(code: str, summary: str) -> dict:
+    return {
+        "ok": False,
+        "error": code,
+        "cached": False,
+        "charged_idr": 0.0,
+        "summary": summary,
+        "data": {},
+        "sources": [],
+    }
+
+
+def run_research_tool(
+    name: str,
+    args: dict,
+    *,
+    client: PanggilResearchClient | None = None,
+) -> dict:
+    """Jalankan alat riset Panggil.net read-only berdasarkan nama registri.
+
+    `client` opsional untuk injeksi tes offline; bila kosong, klien dibuat dari
+    environment saat dipanggil (fail-closed bila `PANGGIL_KEY` tidak valid).
+    """
+    tool_name = str(name or "").strip()
+    spec = RESEARCH_TOOL_SPECS.get(tool_name)
+    if spec is None:
+        return _research_tool_error("unknown_research_tool", "Nama alat riset tidak dikenal.")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return _research_tool_error("invalid_arguments", "Argumen alat riset harus berupa objek.")
+    allowed = set(spec["arguments"].keys())
+    if any(key not in allowed for key in args):
+        return _research_tool_error(
+            "invalid_arguments",
+            "Argumen alat riset memuat nama yang tidak dikenal.",
+        )
+    if client is None:
+        from kuon_agent.panggil_tools import PanggilResearchClient, PanggilToolConfig
+
+        client = PanggilResearchClient(PanggilToolConfig.from_env())
+    method = getattr(client, tool_name, None)
+    if not callable(method):
+        return _research_tool_error("unknown_research_tool", "Nama alat riset tidak dikenal.")
+    try:
+        result = method(**args)
+    except Exception:
+        return _research_tool_error("research_tool_failed", "Alat riset gagal dijalankan.")
+    if not isinstance(result, dict):
+        return _research_tool_error("research_tool_failed", "Alat riset gagal dijalankan.")
+    return result
